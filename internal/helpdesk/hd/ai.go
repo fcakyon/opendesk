@@ -347,9 +347,13 @@ func EnqueueAIWidgetAnswer(ctx context.Context, tx pgx.Tx, jc domain.Jobs, cfg *
 	if a := s.AI(); !a.Enabled || !a.WidgetAnswers {
 		return nil
 	}
+	return queueAIWidgetAnswerJob(ctx, tx, jc, wid, tid, mid, pageURL)
+}
+
+func queueAIWidgetAnswerJob(ctx context.Context, tx pgx.Tx, jc domain.Jobs, wid, tid, mid uuid.UUID, pageURL string) error {
 	// A short delay lets a burst of quick messages get one reply about all of them: the
 	// job of an earlier message sees it is no longer the latest and does nothing.
-	_, err = jc.InsertTx(ctx, tx, jobs.AIWidgetAnswerArgs{WorkspaceID: wid, TicketID: tid, MessageID: mid, PageURL: pageURL},
+	_, err := jc.InsertTx(ctx, tx, jobs.AIWidgetAnswerArgs{WorkspaceID: wid, TicketID: tid, MessageID: mid, PageURL: pageURL},
 		&river.InsertOpts{MaxAttempts: 2, ScheduledAt: time.Now().Add(1500 * time.Millisecond),
 			UniqueOpts: river.UniqueOpts{ByArgs: true}})
 	return err

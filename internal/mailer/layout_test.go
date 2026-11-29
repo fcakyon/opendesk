@@ -43,3 +43,79 @@ func TestBuildHeaders(t *testing.T) {
 		}
 	}
 }
+
+func TestRenderTranscript(t *testing.T) {
+	html, text := Render(Email{
+		Subject: "MuviSafe #7: Audio sync",
+		Heading: "AI replied on chat #7",
+		Transcript: []ChatEntry{
+			{
+				Author:      "Dana",
+				Role:        "visitor",
+				Time:        "14:01",
+				Lines:       []string{"Line one", `<script>alert(1)</script>`},
+				Attachments: []string{"shot.png"},
+			},
+			{
+				Author: "MuviSafe Assistant (AI)",
+				Role:   "ai",
+				Time:   "14:02",
+				Lines:  []string{"Please try reloading."},
+			},
+			{
+				Author: "Agent",
+				Role:   "team",
+				Time:   "14:05",
+				Lines:  []string{"Taking a look."},
+			},
+			{
+				Author: "Relay",
+				Role:   "other",
+				Lines:  []string{"Note without time."},
+			},
+		},
+	})
+	if strings.Contains(html, "<script>") {
+		t.Fatalf("html failed to escape transcript line:\n%s", html)
+	}
+	for _, want := range []string{
+		"Conversation",
+		"background:#14B8A6",
+		"background:#8B5CF6",
+		"background:#3B82F6",
+		"background:#8A8A8A",
+		"Dana",
+		"Line one",
+		"&lt;script&gt;alert(1)&lt;/script&gt;",
+		"Attachment: shot.png",
+		"MuviSafe Assistant (AI)",
+		"Please try reloading.",
+		"Agent",
+		"Taking a look.",
+		"Relay",
+		"Note without time.",
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("html missing %q", want)
+		}
+	}
+	for _, want := range []string{
+		"CONVERSATION",
+		"Dana (14:01)",
+		"Line one",
+		"<script>alert(1)</script>",
+		"[Attachment: shot.png]",
+		"MuviSafe Assistant (AI) (14:02)",
+		"Please try reloading.",
+		"Agent (14:05)",
+		"Taking a look.",
+		"Relay\nNote without time.",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("text missing %q\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "Relay ()") {
+		t.Fatalf("empty time rendered parentheses:\n%s", text)
+	}
+}

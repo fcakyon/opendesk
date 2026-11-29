@@ -134,5 +134,20 @@ func Previews(s Site, now time.Time) []Preview {
 	test := batch("instant", SampleNotes(now), 0)
 	test.Test = true
 	out = append(out, Preview{Name: "notify-test", Title: "Test email from settings", Mail: Notifications(s, test)})
+	out = append(out, Preview{Name: "widget-forward", Title: "Forwarded widget chat transcript", Mail: WidgetForward(s, WidgetForwardData{
+		WorkspaceID:   wid,
+		TicketID:      t1121,
+		TicketNumber:  1121,
+		TicketSubject: "Cannot connect a Gmail inbox",
+		Brand:         "Margin",
+		VisitorName:   "Sam Ortiz",
+		VisitorEmail:  "sam@example.com",
+		PageURL:       "https://app.example/help",
+		Messages: []ChatMessage{
+			{Author: "Sam Ortiz", Role: "visitor", Body: "How do I connect Gmail?", CreatedAt: ago(4)},
+			{Author: "Ollie (AI)", Role: "ai", Body: "Open Settings and choose Connect Google.", CreatedAt: ago(3)},
+		},
+		Now: now,
+	})})
 	return out
 }

@@ -25,13 +25,15 @@ const SnippetRunes = 140
 // Note is one notification to email. Data is the notification's data (contracts/api.md);
 // only names, counts and the short preview are read from it.
 type Note struct {
-	ID            uuid.UUID
-	Type          string
-	Data          map[string]any
-	TicketID      *uuid.UUID
-	TicketNumber  int64
-	TicketSubject string
-	CreatedAt     time.Time
+	ID                uuid.UUID
+	Type              string
+	Data              map[string]any
+	TicketID          *uuid.UUID
+	TicketNumber      int64
+	TicketSubject     string
+	Transcript        []mailer.ChatEntry
+	TranscriptOmitted int
+	CreatedAt         time.Time
 }
 
 // Batch is what one notification email carries: one note gets its own email, several a list.
@@ -61,12 +63,7 @@ type Batch struct {
 // Notifications builds a notification email: a specific one for a single notification,
 // a list for several.
 func Notifications(s Site, b Batch) mailer.Mail {
-	if b.Location == nil {
-		b.Location = time.UTC
-	}
-	if b.Now.IsZero() {
-		b.Now = time.Now()
-	}
+	b.Now, b.Location = defaultTranscriptClock(b.Now, b.Location)
 	ws := b.WorkspaceID.String()
 	footer := mailer.Footer{
 		Links: []mailer.Link{
@@ -104,24 +101,32 @@ func Notifications(s Site, b Batch) mailer.Mail {
 	}
 	// Emails about one ticket thread together in mail clients that follow References.
 	if t := oneTicket(b.Notes); t != nil && b.More == 0 {
-		m.Headers["References"] = "<ticket-" + t.String() + "@" + mailDomain(s) + ">"
+		m.Headers["References"] = ticketThreadRef(s, *t)
 	}
 	return m
 }
 
 func single(s Site, b Batch, n Note) mailer.Email {
 	d := describe(n)
-	e := mailer.Email{Heading: d.heading, Intro: d.intro, Facts: d.facts}
+	intro := d.intro
+	if n.TranscriptOmitted > 0 && len(n.Transcript) > 0 {
+		intro = append(slices.Clone(d.intro), omittedTranscriptNotice(len(n.Transcript), n.TranscriptOmitted))
+	}
+	e := mailer.Email{Heading: d.heading, Intro: intro, Facts: d.facts}
 	link := noteURL(s, b.WorkspaceID, n)
 	if n.TicketID != nil {
 		ref := fmt.Sprintf("#%d", n.TicketNumber)
 		subject := clip(n.TicketSubject, 80)
+		sn := snippet(n)
 		e.Subject = d.subject + " " + ref + ": " + subject
-		e.Ticket = &mailer.TicketCard{Ref: ref, Subject: n.TicketSubject, Meta: d.meta, Snippet: snippet(n)}
+		e.Ticket = &mailer.TicketCard{Ref: ref, Subject: n.TicketSubject, Meta: d.meta, Snippet: sn}
+		e.Transcript = n.Transcript
 		e.Button = &mailer.Button{Label: "Open ticket", URL: link}
 		e.Preheader = strings.TrimSpace(ref + " " + n.TicketSubject)
-		if sn := snippet(n); sn != "" {
+		if sn != "" {
 			e.Preheader = sn
+		} else if pre := singleTranscriptPreheader(n.Transcript); pre != "" {
+			e.Preheader = pre
 		}
 	} else {
 		e.Subject = d.heading

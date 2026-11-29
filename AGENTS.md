@@ -121,10 +121,14 @@ and `support/instructions.txt` using its `support/opendesk.json` IDs and ignored
 returned answers. Product repos call `.github/workflows/sync-support.yml` from their own `.github/workflows/sync-support.yml` on pushes to `main` that change those files or `support/opendesk.json`, with the same key as an `OPENDESK_API_KEY` Actions secret, and a manual run adds `--test`. Widget signing secrets are separate per product. Keep human handoff
 available without asking anonymous visitors for email first. The embedded widget omits
 the vendor footer on this branch and keeps each product's own branding. With Show team faces off, or for a private team's conversation, teammates' replies show under the brand without names or avatars, in the widget and in chat follow-up emails. Widget
-`settings.forward_email` sends each complete visitor message through the system mail
-queue to a private recipient. Configure it through the admin widget API and keep
-addresses out of site code and public widget responses. Attachments and replies stay
-in the linked conversation. Notification emails remain separate, paced previews.
+`settings.forward_email` sends the full chronological public chat transcript through
+the system mail queue to a private recipient, threaded per conversation via
+`References`. When the widget AI agent is active on an unassigned chat, forwarding waits
+until the AI answer, handoff, or fallback settles so each email includes the AI reply.
+When AI is off, handed off, assigned, or unavailable, visitor messages forward
+immediately. Configure it through the admin widget API and keep addresses out of site
+code and public widget responses. Attachments and replies stay in the linked
+conversation. Single-ticket chat notification emails also carry the full transcript.
 
 Merging to `main` deploys opendesk.sh on its own (`.github/workflows/deploy.yml`): Terraform plans and
 applies (a new task definition revision applies by itself; deleting or replacing anything else waits for

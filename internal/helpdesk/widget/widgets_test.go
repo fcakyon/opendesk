@@ -2,6 +2,7 @@ package widget_test
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -360,17 +361,31 @@ func TestWidgetForwardsFullMessagesPrivately(t *testing.T) {
 	var raw []byte
 	e.Scalar(`SELECT jsonb_agg(args ORDER BY id) FROM river_job WHERE kind = 'mail.system' AND args->>'to' = $1`, &raw, recipient)
 	var messages []struct {
-		To, Text, HTML string
-		Headers        map[string]string
+		To, Subject, Text, HTML string
+		Headers                 map[string]string
 	}
 	if err := json.Unmarshal(raw, &messages); err != nil {
 		t.Fatal(err)
 	}
-	if len(messages) != 2 || messages[0].Headers["Reply-To"] != "visitor@example.com" || messages[0].To != recipient || !strings.Contains(messages[0].Text, body) || !strings.Contains(messages[1].Text, "Second message") {
-		t.Fatalf("forwarded messages did not preserve both full bodies: %s", raw)
+	if len(messages) != 2 || messages[0].Headers["Reply-To"] != "visitor@example.com" || messages[1].Headers["Reply-To"] != "visitor@example.com" ||
+		messages[0].To != recipient || !strings.Contains(messages[0].Text, body) || !strings.Contains(messages[1].Text, body) ||
+		!strings.Contains(messages[1].Text, "Second message") || strings.Index(messages[1].Text, body) > strings.Index(messages[1].Text, "Second message") {
+		t.Fatalf("forwarded messages did not preserve full chronological chat history: %s", raw)
 	}
-	if strings.Contains(messages[0].HTML, "<script>") || !strings.Contains(messages[0].HTML, "&lt;script&gt;") {
-		t.Fatal("forwarded HTML did not escape visitor markup")
+	// Widget update events must be admin-scoped so forward_email never reaches non-admins.
+	var topics []string
+	e.Scalar(`SELECT topics FROM events WHERE workspace_id = $1 AND type = 'widget.updated' ORDER BY seq DESC LIMIT 1`, &topics, ws.ID)
+	if !slices.Contains(topics, "private") || !slices.Contains(topics, "user:"+ws.Admin.ID.String()) ||
+		slices.Contains(topics, "user:"+ws.Agent.ID.String()) || slices.Contains(topics, "workspace:"+ws.ID.String()) {
+		t.Fatalf("widget.updated topics exposed to non-admins: %v", topics)
+	}
+	if messages[0].Subject == "" || messages[0].Subject != messages[1].Subject ||
+		messages[0].Headers["References"] == "" || messages[0].Headers["References"] != messages[1].Headers["References"] {
+		t.Fatalf("forwarded messages did not share conversation threading: %+v", messages)
+	}
+	if strings.Contains(messages[0].HTML, "<script>") || !strings.Contains(messages[0].HTML, "&lt;script&gt;") ||
+		strings.Contains(messages[1].HTML, "<script>") || !strings.Contains(messages[1].HTML, "Second message") {
+		t.Fatal("forwarded HTML did not escape or preserve history")
 	}
 	other := e.NewWorkspace()
 	otherRecipient := "owner-" + other.ID.String() + "@example.com"

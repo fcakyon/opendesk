@@ -11,9 +11,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/rivertype"
 
 	"github.com/useopendesk/opendesk/internal/domain"
 	"github.com/useopendesk/opendesk/internal/helpdesk/hd"
+	"github.com/useopendesk/opendesk/internal/helpdesk/hdtest"
 	"github.com/useopendesk/opendesk/internal/jobs"
 )
 
@@ -403,4 +405,181 @@ func TestAgentPlayground(t *testing.T) {
 	if n := e.count(`SELECT count(*) FROM ai_tool_calls WHERE workspace_id = $1`, e.WS.ID); n != 0 {
 		t.Fatal("playground tool calls counted in the report")
 	}
+}
+
+func TestWidgetForwardWaitsForAIReplyAndIncludesFullHistory(t *testing.T) {
+	e := newEnv(t, opts{billing: true})
+	art := e.article("Reset your password", "<p>To reset your password, open the sign-in page and choose Forgot password.</p>", "published")
+	if err := e.S.Index(e.Ctx, e.WS.ID, "article", art); err != nil {
+		t.Fatal(err)
+	}
+	recipient := "support-" + e.WS.ID.String() + "@example.com"
+	e.Do("PATCH", "/v1/widgets/"+e.WS.WidgetID.String(), e.admin(), map[string]any{"settings": map[string]any{"forward_email": recipient}}).Want(t, 200)
+	e.settings(map[string]any{"widget_answers": true})
+
+	forwarded := func() []jobs.SystemEmailArgs {
+		t.Helper()
+		var raw []byte
+		e.Scalar(`SELECT COALESCE(jsonb_agg(args ORDER BY id), '[]'::jsonb) FROM river_job WHERE kind = 'mail.system' AND args->>'to' = $1`, &raw, recipient)
+		var out []jobs.SystemEmailArgs
+		if err := json.Unmarshal(raw, &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	count := 0
+	expectCount := func(want int, label string) []jobs.SystemEmailArgs {
+		t.Helper()
+		mails := forwarded()
+		if len(mails) != want {
+			t.Fatalf("%s: forwarded %d emails, want %d", label, len(mails), want)
+		}
+		count = want
+		return mails
+	}
+	expectNext := func(label string, wants ...string) jobs.SystemEmailArgs {
+		t.Helper()
+		mails := expectCount(count+1, label)
+		mail := mails[len(mails)-1]
+		for _, want := range wants {
+			if !strings.Contains(mail.Text, want) {
+				t.Fatalf("%s missing %q in:\n%s", label, want, mail.Text)
+			}
+		}
+		return mail
+	}
+	postMsg := func(auth hdtest.Auth, tid uuid.UUID, body string) {
+		t.Helper()
+		e.Do("POST", "/v1/widget/conversations/"+tid.String()+"/messages", auth, map[string]any{"body": body}).Want(t, 201)
+	}
+
+	// Turn 1: no email is queued until the AI agent replies, then both turns arrive together.
+	e.F.queue("widget", "AI reply one.")
+	va, tid, _ := widgetConversation(e, "First visitor question")
+	expectCount(count, "turn 1 before AI reply")
+	e.runWidgetJobs()
+	firstMail := expectNext("turn 1", "First visitor question", "AI reply one.", "AI replied")
+	if firstMail.To != recipient || firstMail.Headers["References"] == "" {
+		t.Fatalf("turn 1 metadata mismatch: %+v", firstMail)
+	}
+
+	// Turn 2: threads via matching Subject and References and keeps full history.
+	e.F.queue("widget", "AI reply two.")
+	postMsg(va, tid, "Second visitor question")
+	expectCount(count, "turn 2 before AI reply")
+	e.runWidgetJobs()
+	secondMail := expectNext("turn 2", "First visitor question", "AI reply one.", "Second visitor question", "AI reply two.")
+	if secondMail.Subject != firstMail.Subject || secondMail.Headers["References"] != firstMail.Headers["References"] {
+		t.Fatalf("turn 2 lost threading: subj (%q vs %q) refs (%q vs %q)", firstMail.Subject, secondMail.Subject, firstMail.Headers["References"], secondMail.Headers["References"])
+	}
+
+	// Burst: two quick visitor messages collapse into one forwarded email after AI replies.
+	e.F.queue("widget", "Burst AI reply.")
+	postMsg(va, tid, "Burst message one")
+	postMsg(va, tid, "Burst message two")
+	expectCount(count, "burst before AI reply")
+	e.runWidgetJobs()
+	expectNext("burst", "Burst message one", "Burst message two", "Burst AI reply.")
+
+	// AI handoff sends a handoff transcript, then subsequent visitor messages forward immediately.
+	e.F.queue("widget", "A person will review this.\n@tool handoff_to_human {\"reason\":\"refund\"}")
+	postMsg(va, tid, "Can a human help with my refund?")
+	expectCount(count, "handoff before AI reply")
+	e.runWidgetJobs()
+	expectNext("AI handoff", "Handed off to team", "Can a human help with my refund?", "A person will review this.", "First visitor question")
+	postMsg(va, tid, "Follow-up after handoff")
+	expectNext("post-handoff", "Follow-up after handoff", "First visitor question")
+
+	// Explicit visitor handoff button sends a handoff update once and stays idempotent.
+	e.F.queue("widget", "Initial automated answer.")
+	vaBtn, tidBtn, _ := widgetConversation(e, "Question before button handoff")
+	e.runWidgetJobs()
+	expectNext("button handoff initial", "Question before button handoff", "Initial automated answer.")
+	e.Do("POST", "/v1/widget/conversations/"+tidBtn.String()+"/handoff", vaBtn, nil).Want(t, 204)
+	e.Do("POST", "/v1/widget/conversations/"+tidBtn.String()+"/handoff", vaBtn, nil).Want(t, 204)
+	expectNext("button handoff", "Handed off to team", "Question before button handoff", "Initial automated answer.")
+
+	// Fallback when AI declines on monthly cap.
+	e.settings(map[string]any{"widget_monthly_cap_usd": 0.01})
+	widgetConversation(e, "Message while monthly cap reached")
+	expectCount(count, "monthly cap before decline")
+	e.runWidgetJobs()
+	expectNext("monthly cap decline", "Message while monthly cap reached", "Waiting for reply")
+
+	// Fallback when the AI provider returns a skippable 529 error.
+	e.settings(map[string]any{"widget_monthly_cap_usd": 0})
+	e.F.fail(529, 529, 529, 529, 529, 529, 529, 529, 529)
+	widgetConversation(e, "Message while provider fails")
+	expectCount(count, "provider error before fallback")
+	e.runWidgetJobs()
+	e.F.mu.Lock()
+	e.F.failures = nil
+	e.F.mu.Unlock()
+	expectNext("provider error fallback", "Message while provider fails")
+
+	// Assigned chat with AI enabled forwards once immediately and queues no AI job.
+	vaAsg, tidAsg, _ := widgetConversation(e, "Assigned chat intro")
+	e.Exec(`UPDATE tickets SET assignee_id = $2 WHERE id = $1`, tidAsg, e.WS.Agent.ID)
+	e.Jobs(jobs.AIWidgetAnswerArgs{}.Kind(), e.WS.ID)
+	postMsg(vaAsg, tidAsg, "Follow-up on assigned chat")
+	if queued := len(e.Jobs(jobs.AIWidgetAnswerArgs{}.Kind(), e.WS.ID)); queued != 0 {
+		t.Fatalf("queued %d AI jobs on already-assigned chat, want 0", queued)
+	}
+	expectNext("assigned immediate", "Follow-up on assigned chat")
+
+	// Assigning a chat mid-debounce while an AI job was already queued forwards once.
+	_, tidMidAsg, _ := widgetConversation(e, "Assigned while queued")
+	e.Exec(`UPDATE tickets SET assignee_id = $2 WHERE id = $1`, tidMidAsg, e.WS.Agent.ID)
+	e.runWidgetJobs()
+	expectNext("mid-debounce assigned", "Assigned while queued")
+
+	// Team-replied chat with AI enabled forwards once immediately and keeps team replies.
+	vaTeam, tidTeam, _ := widgetConversation(e, "Team chat intro")
+	e.Jobs(jobs.AIWidgetAnswerArgs{}.Kind(), e.WS.ID)
+	e.Exec(`INSERT INTO messages (workspace_id, ticket_id, kind, direction, author_type, author_user_id, body_html, body_text)
+		VALUES ($1, $2, 'reply', 'outbound', 'user', $3, '<p>Human agent reply</p>', 'Human agent reply')`, e.WS.ID, tidTeam, e.WS.Agent.ID)
+	postMsg(vaTeam, tidTeam, "Thanks agent!")
+	if queued := len(e.Jobs(jobs.AIWidgetAnswerArgs{}.Kind(), e.WS.ID)); queued != 0 {
+		t.Fatalf("queued %d AI jobs after team reply, want 0", queued)
+	}
+	expectNext("team-replied immediate", "Human agent reply", "Thanks agent!")
+
+	// Internal note does not suppress AI or cause a duplicate forward.
+	vaNote, tidNote, _ := widgetConversation(e, "Note test intro")
+	e.Jobs(jobs.AIWidgetAnswerArgs{}.Kind(), e.WS.ID)
+	e.Exec(`INSERT INTO messages (workspace_id, ticket_id, kind, direction, author_type, author_user_id, body_html, body_text)
+		VALUES ($1, $2, 'note', 'outbound', 'user', $3, '<p>Private staff note</p>', 'Private staff note')`, e.WS.ID, tidNote, e.WS.Agent.ID)
+	e.F.queue("widget", "AI reply after internal note.")
+	postMsg(vaNote, tidNote, "Question after note")
+	expectCount(count, "note chat before AI reply")
+	e.runWidgetJobs()
+	noteMail := expectNext("internal note chat", "AI reply after internal note.")
+	if strings.Contains(noteMail.Text, "Private staff note") {
+		t.Fatalf("internal note leaked into transcript:\n%s", noteMail.Text)
+	}
+
+	// Automation send_reply during the AI debounce window still forwards both messages once.
+	_, tidAuto, _ := widgetConversation(e, "Question before automation")
+	e.Exec(`INSERT INTO messages (workspace_id, ticket_id, kind, direction, author_type, ai, body_html, body_text)
+		VALUES ($1, $2, 'reply', 'outbound', 'system', false, '<p>Automated acknowledgement</p>', 'Automated acknowledgement')`, e.WS.ID, tidAuto)
+	e.runWidgetJobs()
+	expectNext("automation debounce", "Question before automation", "Automated acknowledgement")
+
+	// Non-skippable final attempt uses a detached cleanup context to forward once.
+	_, tidMax, _ := widgetConversation(e, "Message on final attempt")
+	rawJobs := e.Jobs(jobs.AIWidgetAnswerArgs{}.Kind(), e.WS.ID)
+	var maxArgs jobs.AIWidgetAnswerArgs
+	_ = json.Unmarshal(rawJobs[len(rawJobs)-1], &maxArgs)
+	canceledCtx, cancel := context.WithCancel(e.Ctx)
+	cancel()
+	if err := (&WidgetAnswerWorker{S: e.S}).Work(canceledCtx, &river.Job[jobs.AIWidgetAnswerArgs]{
+		JobRow: &rivertype.JobRow{Attempt: 2, MaxAttempts: 2},
+		Args:   maxArgs,
+	}); err == nil {
+		t.Fatal("expected non-skippable cancellation error from canceled context")
+	}
+	if maxArgs.TicketID != tidMax {
+		t.Fatalf("unexpected ticket id %v, want %v", maxArgs.TicketID, tidMax)
+	}
+	expectNext("final attempt fallback", "Message on final attempt")
 }

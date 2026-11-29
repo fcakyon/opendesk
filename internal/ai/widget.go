@@ -53,10 +53,17 @@ type WidgetAnswerWorker struct {
 
 func (w *WidgetAnswerWorker) Work(ctx context.Context, job *river.Job[jobs.AIWidgetAnswerArgs]) error {
 	err := w.S.WidgetAnswer(ctx, job.Args)
-	if err != nil && skippable(err) {
+	if err == nil {
+		return nil
+	}
+	if skippable(err) {
 		w.S.d.Log.Info("widget answer skipped", "ticket_id", job.Args.TicketID, "reason", errReason(err))
-		// The agent stays silent (no balance, the provider failing): the chat waits for the team.
-		return w.S.assignWaitingChat(ctx, job.Args.WorkspaceID, job.Args.TicketID)
+		return w.S.cleanupFallback(ctx, job.Args.WorkspaceID, job.Args.TicketID, &job.Args.MessageID, true)
+	}
+	if job.MaxAttempts > 0 && job.Attempt >= job.MaxAttempts {
+		if fwdErr := w.S.cleanupFallback(ctx, job.Args.WorkspaceID, job.Args.TicketID, &job.Args.MessageID, false); fwdErr != nil {
+			w.S.d.Log.Warn("widget forward fallback failed", "ticket_id", job.Args.TicketID, "err", fwdErr)
+		}
 	}
 	return err
 }
@@ -76,9 +83,30 @@ func (w *WidgetActionWorker) Work(ctx context.Context, job *river.Job[jobs.AIWid
 	err := w.S.WidgetAction(ctx, job.Args)
 	if err != nil && skippable(err) {
 		w.S.d.Log.Info("widget action reply skipped", "ticket_id", job.Args.TicketID, "reason", errReason(err))
+		_ = w.S.cleanupFallback(ctx, job.Args.WorkspaceID, job.Args.TicketID, nil, true)
 		return nil
 	}
 	return err
+}
+
+func (s *Service) cleanupFallback(ctx context.Context, wid, tid uuid.UUID, mid *uuid.UUID, assign bool) error {
+	// Detached context so a River job timeout cannot cancel fallback assignment or forwarding.
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	var assignErr error
+	if assign {
+		assignErr = s.assignWaitingChat(cleanupCtx, wid, tid)
+	}
+	var fwdErr error
+	if mid != nil {
+		fwdErr = s.forwardUnanswered(cleanupCtx, wid, tid, *mid, nil)
+	} else {
+		fwdErr = s.forwardWidgetChat(cleanupCtx, wid, tid)
+	}
+	if assignErr != nil {
+		return assignErr
+	}
+	return fwdErr
 }
 
 // agentConv is a conversation the agent may reply in, with what a reply needs.
@@ -183,16 +211,25 @@ func (s *Service) WidgetAnswer(ctx context.Context, a jobs.AIWidgetAnswerArgs) e
 		return err
 	}
 	ac, err := s.loadAgentConv(ctx, a.WorkspaceID, a.TicketID)
-	if err != nil || ac == nil {
+	if err != nil {
 		return err
+	}
+	if ac == nil {
+		return s.forwardUnanswered(ctx, a.WorkspaceID, a.TicketID, a.MessageID, nil)
 	}
 	msgs := ac.tc.Msgs
 	if len(msgs) == 0 {
 		return nil
 	}
 	last := msgs[len(msgs)-1]
-	if last.ID != a.MessageID || last.Direction != "inbound" {
+	if last.ID != a.MessageID {
+		if last.Direction == "outbound" && !last.AI && last.Author.Type != "user" {
+			return s.forwardUnanswered(ctx, a.WorkspaceID, a.TicketID, a.MessageID, &last.ID)
+		}
 		return nil // the visitor wrote again (that job replies) or someone replied
+	}
+	if last.Direction != "inbound" {
+		return nil
 	}
 	if wantsPerson.MatchString(messageText(last)) {
 		return s.handoffWithLine(ctx, ac, a, hd.HandoffRuleVisitor)
@@ -273,6 +310,9 @@ func (s *Service) WidgetAction(ctx context.Context, a jobs.AIWidgetActionArgs) e
 		return nil
 	}
 	if capped, err := s.agentCapped(ctx, a.WorkspaceID, ac.set); err != nil || capped {
+		if capped {
+			_ = s.forwardWidgetChat(ctx, a.WorkspaceID, a.TicketID)
+		}
 		return err
 	}
 	in := ac.input(a.WorkspaceID, a.TicketID, "")
@@ -389,6 +429,9 @@ func (s *Service) replyAndPost(ctx context.Context, in agentInput, trigger uuid.
 	messageID, actionID, err := s.postReply(ctx, in, trigger, res)
 	if errors.Is(err, errStale) {
 		live.end(nil, nil, false)
+		if in.extra == "" {
+			return s.forwardUnanswered(ctx, in.wid, *in.ticketID, trigger, nil)
+		}
 		return nil
 	}
 	if err != nil {
@@ -413,16 +456,18 @@ func (s *Service) postReply(ctx context.Context, in agentInput, trigger uuid.UUI
 		var assignee *uuid.UUID
 		var custom map[string]any
 		var subject string
-		if err := tx.QueryRow(ctx, `SELECT assignee_id, custom, subject FROM tickets WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL FOR UPDATE`,
-			wid, tid).Scan(&assignee, &custom, &subject); err != nil {
+		var hasForward bool
+		if err := tx.QueryRow(ctx, `SELECT t.assignee_id, t.custom, t.subject, COALESCE(g.settings->>'forward_email', '') <> ''
+			FROM tickets t LEFT JOIN widgets g ON g.id = t.widget_id AND g.workspace_id = t.workspace_id
+			WHERE t.workspace_id = $1 AND t.id = $2 AND t.deleted_at IS NULL FOR UPDATE OF t`,
+			wid, tid).Scan(&assignee, &custom, &subject, &hasForward); err != nil {
 			return err
 		}
-		var latest uuid.UUID
-		if err := tx.QueryRow(ctx, `SELECT id FROM messages WHERE workspace_id = $1 AND ticket_id = $2 AND kind = 'reply' AND deleted_at IS NULL
-			ORDER BY created_at DESC, id DESC LIMIT 1`, wid, tid).Scan(&latest); err != nil {
+		latest, ok, err := latestReplyID(ctx, tx, wid, tid)
+		if err != nil {
 			return err
 		}
-		if v, _ := custom["ai_handoff"].(bool); v || assignee != nil || latest != trigger {
+		if v, _ := custom["ai_handoff"].(bool); !ok || v || assignee != nil || latest != trigger {
 			return errStale
 		}
 		articleIDs := []uuid.UUID{}
@@ -487,22 +532,92 @@ func (s *Service) postReply(ctx context.Context, in agentInput, trigger uuid.UUI
 				return err
 			}
 		}
-		return nil
+		if !hasForward {
+			return nil
+		}
+		return hd.EnqueueWidgetForward(ctx, tx, s.d.Jobs, s.d.Cfg, wid, tid)
 	})
 	return messageID, actionID, err
 }
 
-// decline records that the agent (bot) did not reply to this message and why; the team handles it.
+type chatLockState struct {
+	open       bool
+	unclaimed  bool
+	handedOff  bool
+	hasForward bool
+}
+
+func lockChatForUpdate(ctx context.Context, tx pgx.Tx, wid, tid uuid.UUID) (chatLockState, error) {
+	var st chatLockState
+	var status string
+	var spam, userReplied bool
+	var assignee *uuid.UUID
+	err := tx.QueryRow(ctx, `SELECT t.status, t.spam, t.assignee_id, COALESCE(t.custom->>'ai_handoff' = 'true', false),
+		COALESCE(g.settings->>'forward_email', '') <> '',
+		EXISTS (SELECT 1 FROM messages m WHERE m.workspace_id = t.workspace_id AND m.ticket_id = t.id
+			AND m.author_type = 'user' AND m.kind = 'reply' AND m.deleted_at IS NULL)
+		FROM tickets t
+		LEFT JOIN widgets g ON g.id = t.widget_id AND g.workspace_id = t.workspace_id
+		WHERE t.workspace_id = $1 AND t.id = $2 AND t.deleted_at IS NULL FOR UPDATE OF t`, wid, tid).
+		Scan(&status, &spam, &assignee, &st.handedOff, &st.hasForward, &userReplied)
+	if db.IsNotFound(err) {
+		return st, nil
+	}
+	if err != nil {
+		return st, err
+	}
+	st.open = !spam && status != domain.StatusSolved && status != domain.StatusClosed
+	st.unclaimed = assignee == nil && !userReplied
+	return st, nil
+}
+
+func latestReplyID(ctx context.Context, tx pgx.Tx, wid, tid uuid.UUID) (uuid.UUID, bool, error) {
+	var latest uuid.UUID
+	err := tx.QueryRow(ctx, `SELECT id FROM messages WHERE workspace_id = $1 AND ticket_id = $2 AND kind = 'reply' AND deleted_at IS NULL
+		ORDER BY created_at DESC, id DESC LIMIT 1`, wid, tid).Scan(&latest)
+	if db.IsNotFound(err) {
+		return uuid.Nil, false, nil
+	}
+	if err != nil {
+		return uuid.Nil, false, err
+	}
+	return latest, true, nil
+}
+
+func (s *Service) hasForwardEmail(ctx context.Context, wid, tid uuid.UUID) bool {
+	if s.d.Jobs == nil {
+		return false
+	}
+	var ok bool
+	err := s.d.DB.Pool.QueryRow(ctx, `SELECT COALESCE(g.settings->>'forward_email', '') <> ''
+		FROM tickets t JOIN widgets g ON g.id = t.widget_id AND g.workspace_id = t.workspace_id
+		WHERE t.workspace_id = $1 AND t.id = $2 AND t.deleted_at IS NULL`, wid, tid).Scan(&ok)
+	return err == nil && ok
+}
+
+// decline records that the agent (bot) did not reply to this message and why, then forwards and assigns the chat.
 func (s *Service) decline(ctx context.Context, wid, tid, mid uuid.UUID, reason string, bot bots.Bot) error {
+	var declined bool
 	err := s.d.DB.Tx(ctx, func(tx pgx.Tx) error {
+		st, err := lockChatForUpdate(ctx, tx, wid, tid)
+		if err != nil || !st.open || !st.unclaimed || st.handedOff {
+			return err
+		}
 		tag, err := tx.Exec(ctx, `INSERT INTO ai_widget_answers (message_id, workspace_id, ticket_id, answered) VALUES ($1, $2, $3, false)
 			ON CONFLICT DO NOTHING`, mid, wid, tid)
 		if err != nil || tag.RowsAffected() == 0 {
 			return err
 		}
-		return logAISkipped(ctx, tx, wid, tid, reason, bot)
+		declined = true
+		if err := logAISkipped(ctx, tx, wid, tid, reason, bot); err != nil {
+			return err
+		}
+		if !st.hasForward {
+			return nil
+		}
+		return hd.EnqueueWidgetForward(ctx, tx, s.d.Jobs, s.d.Cfg, wid, tid)
 	})
-	if err != nil {
+	if err != nil || !declined {
 		return err
 	}
 	return s.assignWaitingChat(ctx, wid, tid)
@@ -558,18 +673,61 @@ func handoffBot(b bots.Bot, rule, reason string) hd.HandoffBot {
 // handoff stops the agent for this conversation and alerts the team, without a reply.
 // bot is the bot handing over.
 func (s *Service) handoff(ctx context.Context, wid, tid, mid uuid.UUID, bot hd.HandoffBot) error {
-	err := s.d.DB.Tx(ctx, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `INSERT INTO ai_widget_answers (message_id, workspace_id, ticket_id, answered, handoff) VALUES ($1, $2, $3, false, true)
-			ON CONFLICT DO NOTHING`, mid, wid, tid); err != nil {
+	return s.d.DB.Tx(ctx, func(tx pgx.Tx) error {
+		st, err := lockChatForUpdate(ctx, tx, wid, tid)
+		if err != nil || !st.open || !st.unclaimed || st.handedOff {
 			return err
 		}
-		_, err := hd.MarkAIHandoff(ctx, tx, wid, tid, "ai", bot)
+		tag, err := tx.Exec(ctx, `INSERT INTO ai_widget_answers (message_id, workspace_id, ticket_id, answered, handoff) VALUES ($1, $2, $3, false, true)
+			ON CONFLICT DO NOTHING`, mid, wid, tid)
+		if err != nil {
+			return err
+		}
+		marked, err := hd.MarkAIHandoff(ctx, tx, wid, tid, "ai", bot)
 		if db.IsNotFound(err) {
 			return nil
 		}
-		return err
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() > 0 && marked && st.hasForward {
+			return hd.EnqueueWidgetForward(ctx, tx, s.d.Jobs, s.d.Cfg, wid, tid)
+		}
+		return nil
 	})
-	return err
+}
+
+// forwardUnanswered forwards the conversation when AI cannot answer mid (or an automation
+// replied right after mid when allowLatest names that reply), ensuring at-most-once delivery.
+func (s *Service) forwardUnanswered(ctx context.Context, wid, tid, mid uuid.UUID, allowLatest *uuid.UUID) error {
+	if !s.hasForwardEmail(ctx, wid, tid) {
+		return nil
+	}
+	return s.d.DB.Tx(ctx, func(tx pgx.Tx) error {
+		st, err := lockChatForUpdate(ctx, tx, wid, tid)
+		if err != nil || !st.open || st.handedOff || !st.hasForward {
+			return err
+		}
+		latest, ok, err := latestReplyID(ctx, tx, wid, tid)
+		if err != nil || !ok || (latest != mid && (allowLatest == nil || latest != *allowLatest)) {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `INSERT INTO ai_widget_answers (message_id, workspace_id, ticket_id, answered)
+			VALUES ($1, $2, $3, false) ON CONFLICT DO NOTHING`, mid, wid, tid)
+		if err != nil || tag.RowsAffected() == 0 {
+			return err
+		}
+		return hd.EnqueueWidgetForward(ctx, tx, s.d.Jobs, s.d.Cfg, wid, tid)
+	})
+}
+
+func (s *Service) forwardWidgetChat(ctx context.Context, wid, tid uuid.UUID) error {
+	if !s.hasForwardEmail(ctx, wid, tid) {
+		return nil
+	}
+	return s.d.DB.Tx(ctx, func(tx pgx.Tx) error {
+		return hd.EnqueueWidgetForward(ctx, tx, s.d.Jobs, s.d.Cfg, wid, tid)
+	})
 }
 
 // agentCapped reports whether the agent used its monthly cap, notifying owners and

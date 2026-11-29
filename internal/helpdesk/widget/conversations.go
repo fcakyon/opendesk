@@ -18,13 +18,11 @@ import (
 	"github.com/useopendesk/opendesk/internal/auth"
 	"github.com/useopendesk/opendesk/internal/db"
 	"github.com/useopendesk/opendesk/internal/domain"
-	"github.com/useopendesk/opendesk/internal/emails"
 	"github.com/useopendesk/opendesk/internal/events"
 	"github.com/useopendesk/opendesk/internal/helpdesk/hd"
 	"github.com/useopendesk/opendesk/internal/helpdesk/routing"
 	"github.com/useopendesk/opendesk/internal/httpx"
 	"github.com/useopendesk/opendesk/internal/jobs"
-	"github.com/useopendesk/opendesk/internal/mailer"
 )
 
 const maxBodyRunes = 10000
@@ -265,11 +263,8 @@ func (h *handler) registerConversations(api huma.API) {
 						return err
 					}
 				}
-				m, err := h.addVisitorMessage(ctx, tx, p, t.ID, body, attIDs, jobs.TriggerTicketCreated)
+				m, err := h.addVisitorMessage(ctx, tx, p, t.ID, body, attIDs, jobs.TriggerTicketCreated, pageURL)
 				if err != nil {
-					return err
-				}
-				if err := hd.EnqueueAIWidgetAnswer(ctx, tx, h.d.Jobs, h.d.Cfg, p.WorkspaceID, t.ID, m.ID, pageURL); err != nil {
 					return err
 				}
 				out.Body.Message = publicMessage(m)
@@ -431,12 +426,12 @@ func (h *handler) registerConversations(api huma.API) {
 				if err := hd.ExpireAIActions(ctx, tx, p.WorkspaceID, c.ID); err != nil {
 					return err
 				}
-				m, err := h.addVisitorMessage(ctx, tx, p, c.ID, body, attIDs, "")
+				m, err := h.addVisitorMessage(ctx, tx, p, c.ID, body, attIDs, "", cleanPageURL(in.Body.PageURL))
 				if err != nil {
 					return err
 				}
 				msg = publicMessage(m)
-				return hd.EnqueueAIWidgetAnswer(ctx, tx, h.d.Jobs, h.d.Cfg, p.WorkspaceID, c.ID, m.ID, cleanPageURL(in.Body.PageURL))
+				return nil
 			})
 			if err != nil {
 				return nil, httpx.Wrap(err)
@@ -463,8 +458,19 @@ func (h *handler) registerConversations(api huma.API) {
 				if err != nil {
 					return err
 				}
-				_, err = hd.MarkAIHandoff(ctx, tx, p.WorkspaceID, c.ID, "contact", hd.HandoffBot{})
-				return err
+				marked, err := hd.MarkAIHandoff(ctx, tx, p.WorkspaceID, c.ID, "contact", hd.HandoffBot{})
+				if err != nil || !marked || c.Status == domain.StatusClosed || c.Status == domain.StatusSolved {
+					return err
+				}
+				var forwardEligible bool
+				err = tx.QueryRow(ctx, `SELECT NOT t.spam AND t.assignee_id IS NULL AND COALESCE(g.settings->>'forward_email', '') <> ''
+					FROM tickets t LEFT JOIN widgets g ON g.id = t.widget_id AND g.workspace_id = t.workspace_id
+					WHERE t.workspace_id = $1 AND t.id = $2 AND t.deleted_at IS NULL`,
+					p.WorkspaceID, c.ID).Scan(&forwardEligible)
+				if err != nil || !forwardEligible {
+					return err
+				}
+				return hd.EnqueueWidgetForward(ctx, tx, h.d.Jobs, h.d.Cfg, p.WorkspaceID, c.ID)
 			})
 			if err != nil {
 				return nil, httpx.Wrap(err)
@@ -584,36 +590,16 @@ func (h *handler) registerAgentRoutes(api huma.API) {
 		})
 }
 
-// addVisitorMessage stores a visitor message and queues its configured email in the same transaction.
-func (h *handler) addVisitorMessage(ctx context.Context, tx pgx.Tx, p *auth.Principal, ticketID uuid.UUID, body string, attIDs []uuid.UUID, trigger string) (domain.Message, error) {
+// addVisitorMessage stores a visitor message and queues AI answering or immediate email
+// forwarding in the same transaction.
+func (h *handler) addVisitorMessage(ctx context.Context, tx pgx.Tx, p *auth.Principal, ticketID uuid.UUID, body string, attIDs []uuid.UUID, trigger, pageURL string) (domain.Message, error) {
 	m, err := domain.AddMessage(ctx, tx, h.d.Jobs, domain.NewMessage{WorkspaceID: p.WorkspaceID, TicketID: ticketID, Kind: "reply", Direction: "inbound",
 		AuthorType: "contact", AuthorContactID: &p.ContactID, BodyHTML: hd.TextToHTML(body), BodyText: body, AttachmentIDs: attIDs, Trigger: trigger})
 	if err != nil {
 		return m, err
 	}
-	var recipient, brand, name string
-	var address *string
-	err = tx.QueryRow(ctx, `SELECT COALESCE(g.settings->>'forward_email', ''), COALESCE(b.name, ''), c.name, c.email::text
-		FROM tickets t JOIN contacts c ON c.id = t.contact_id LEFT JOIN widgets g ON g.id = t.widget_id LEFT JOIN brands b ON b.id = g.brand_id
-		WHERE t.workspace_id = $1 AND t.id = $2`, p.WorkspaceID, ticketID).Scan(&recipient, &brand, &name, &address)
-	if err != nil || recipient == "" {
+	if err := hd.HandleVisitorChatMessage(ctx, tx, h.d.Jobs, h.d.Cfg, p.WorkspaceID, ticketID, m.ID, pageURL); err != nil {
 		return m, err
 	}
-	subject := "New message for " + brand
-	email := mailer.Email{Subject: subject, Heading: subject, Intro: strings.Split(body, "\n"),
-		Facts:  []mailer.Fact{{Label: "Visitor", Value: name}},
-		Button: &mailer.Button{Label: "Open conversation", URL: emails.SiteFrom(h.d.Cfg).App("/inbox/all/"+ticketID.String(), "ws", p.WorkspaceID.String())},
-		Footer: mailer.Footer{Reason: "You receive messages sent through this contact form."}}
-	headers := map[string]string{}
-	if address != nil {
-		email.Facts = append(email.Facts, mailer.Fact{Label: "Visitor email", Value: *address})
-		headers["Reply-To"] = *address
-	}
-	if len(attIDs) > 0 {
-		email.Outro = []string{"Attachments are available in the conversation."}
-	}
-	html, text := mailer.Render(email)
-	_, err = h.d.Jobs.InsertTx(ctx, tx, jobs.SystemEmailArgs{To: recipient, Subject: subject, Text: text, HTML: html, Headers: headers},
-		&river.InsertOpts{Queue: jobs.QueueEmail, MaxAttempts: 8})
-	return m, err
+	return m, nil
 }

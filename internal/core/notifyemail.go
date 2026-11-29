@@ -15,6 +15,7 @@ import (
 	"github.com/useopendesk/opendesk/internal/db"
 	"github.com/useopendesk/opendesk/internal/domain"
 	"github.com/useopendesk/opendesk/internal/emails"
+	"github.com/useopendesk/opendesk/internal/helpdesk/hd"
 	"github.com/useopendesk/opendesk/internal/httpx"
 	"github.com/useopendesk/opendesk/internal/jobs"
 	"github.com/useopendesk/opendesk/internal/notifyprefs"
@@ -246,6 +247,26 @@ func (s *svc) sendNotificationEmail(ctx context.Context, tx pgx.Tx, wid, uid uui
 	if len(keep) > emails.MaxListed {
 		b.More = len(keep) - emails.MaxListed
 		keep = keep[:emails.MaxListed]
+	}
+	if len(keep) == 1 && keep[0].TicketID != nil {
+		var channel, visitorName string
+		err := tx.QueryRow(ctx, `SELECT t.channel, COALESCE(c.name, '') FROM tickets t
+			LEFT JOIN contacts c ON c.id = t.contact_id AND c.workspace_id = t.workspace_id
+			WHERE t.workspace_id = $1 AND t.id = $2 AND t.deleted_at IS NULL`, wid, *keep[0].TicketID).
+			Scan(&channel, &visitorName)
+		if err != nil && !db.IsNotFound(err) {
+			return err
+		}
+		if err == nil && channel == domain.ChannelChat {
+			msgs, omitted, err := hd.LoadChatTranscript(ctx, tx, wid, *keep[0].TicketID, visitorName, emails.MaxTranscriptMessages)
+			if err != nil {
+				return err
+			}
+			if len(msgs) > 0 {
+				keep[0].Transcript, _ = emails.FormatTranscript(msgs, now, b.Location, clock)
+				keep[0].TranscriptOmitted = omitted
+			}
+		}
 	}
 	b.Notes = keep
 	if b.UnsubscribeToken, err = s.unsubscribeToken(uid, wid); err != nil {

@@ -164,7 +164,7 @@ func (h *handler) publishWidget(ctx context.Context, tx pgx.Tx, wid, id uuid.UUI
 	if err != nil {
 		return g, err
 	}
-	_, err = events.Publish(ctx, tx, events.Event{WorkspaceID: wid, Type: typ, Data: map[string]any{"widget": g}})
+	_, err = events.Publish(ctx, tx, events.Event{WorkspaceID: wid, Type: typ, Admins: true, Data: map[string]any{"widget": g}})
 	return g, err
 }
 

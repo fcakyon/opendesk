@@ -648,6 +648,7 @@ func TestNotificationEmailPacing(t *testing.T) {
 	f.exec(`UPDATE members SET active_at = NULL WHERE workspace_id = $1 AND user_id = $2`, f.wid, f.uid)
 
 	// The instance's send rate: full, so the email waits a minute; nothing is dropped.
+	t.Cleanup(func() { f.exec(`DELETE FROM notification_email_log WHERE workspace_id = $1`, f.wid) })
 	f.exec(`INSERT INTO notification_email_log (user_id, workspace_id, sent_at, notifications)
 		SELECT $1, $2, $3, 1 FROM generate_series(1, $4)`, f.maya, f.wid, at.Add(-10*time.Second), pace.InstancePerMinute)
 	f.send(at)
@@ -737,5 +738,47 @@ func TestPushFollowsPreferences(t *testing.T) {
 	}
 	if fake.count() != 1 {
 		t.Fatalf("pushes after resume: %d", fake.count())
+	}
+}
+
+// TestNotificationEmailChatTranscript: a single-ticket notification for a chat includes its full transcript.
+func TestNotificationEmailChatTranscript(t *testing.T) {
+	f := newNotifyFixture(t, "notifchat")
+	tid := ids.New()
+	cid := ids.New()
+	f.exec(`INSERT INTO contacts (id, workspace_id, name, email) VALUES ($1, $2, 'Ali', 'ali@example.com')`, cid, f.wid)
+	f.exec(`INSERT INTO tickets (id, workspace_id, number, subject, channel, contact_id, brand_id, last_message_at)
+		VALUES ($1, $2, 1, 'Billing question', 'chat', $3, $4, now())`, tid, f.wid, cid, f.brand)
+	f.exec(`INSERT INTO messages (id, workspace_id, ticket_id, kind, direction, author_type, author_contact_id, body_html, body_text, created_at)
+		VALUES ($1, $2, $3, 'reply', 'inbound', 'contact', $4, '<p>Hello from Ali</p>', 'Hello from Ali', now() - interval '3 minutes')`, ids.New(), f.wid, tid, cid)
+	f.exec(`INSERT INTO messages (id, workspace_id, ticket_id, kind, direction, author_type, ai, from_name, body_html, body_text, created_at)
+		VALUES ($1, $2, $3, 'reply', 'outbound', 'system', true, 'Ollie ', '<p>How can I help?</p>', 'How can I help?', now() - interval '2 minutes')`, ids.New(), f.wid, tid)
+	f.exec(`INSERT INTO messages (id, workspace_id, ticket_id, kind, direction, author_type, author_user_id, body_html, body_text, created_at)
+		VALUES ($1, $2, $3, 'note', 'outbound', 'user', $4, '<p>Internal staff note</p>', 'Internal staff note', now() - interval '90 seconds')`, ids.New(), f.wid, tid, f.maya)
+	f.exec(`INSERT INTO messages (id, workspace_id, ticket_id, kind, direction, author_type, author_contact_id, body_html, body_text, created_at)
+		VALUES ($1, $2, $3, 'reply', 'inbound', 'contact', $4, '<p>I need a person</p>', 'I need a person', now() - interval '1 minute')`, ids.New(), f.wid, tid, cid)
+	f.notify(hd.NotifyAIHandoff, &tid, map[string]any{"via": "contact", "contact": map[string]any{"id": cid.String(), "name": "Ali"}})
+	f.send(later())
+	m := f.mails()
+	if len(m) != 1 {
+		t.Fatalf("mails: %d", len(m))
+	}
+	for _, want := range []string{"Hello from Ali", "Ollie (AI)", "How can I help?", "I need a person"} {
+		if !strings.Contains(m[0].Text, want) {
+			t.Fatalf("text missing %q in\n%s", want, m[0].Text)
+		}
+		if !strings.Contains(m[0].HTML, want) {
+			t.Fatalf("html missing %q", want)
+		}
+	}
+	if !strings.Contains(m[0].Text, "CONVERSATION") || !strings.Contains(m[0].HTML, "Conversation") {
+		t.Fatalf("missing conversation section")
+	}
+	if strings.Contains(m[0].Text, "Internal staff note") || strings.Contains(m[0].Text, "Ollie  (AI)") {
+		t.Fatalf("unexpected note or spacing in transcript:\n%s", m[0].Text)
+	}
+	i1, i2, i3 := strings.Index(m[0].Text, "Hello from Ali"), strings.Index(m[0].Text, "How can I help?"), strings.Index(m[0].Text, "I need a person")
+	if i1 < 0 || i1 >= i2 || i2 >= i3 {
+		t.Fatalf("messages out of chronological order: %d %d %d\n%s", i1, i2, i3, m[0].Text)
 	}
 }

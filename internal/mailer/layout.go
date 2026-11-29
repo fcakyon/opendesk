@@ -15,11 +15,12 @@ type Email struct {
 	// Preheader is the preview line mail clients show after the subject.
 	Preheader string
 	// Eyebrow is a small label above the heading, such as the workspace name.
-	Eyebrow string
-	Heading string
-	Intro   []string
-	Ticket  *TicketCard
-	Facts   []Fact
+	Eyebrow    string
+	Heading    string
+	Intro      []string
+	Ticket     *TicketCard
+	Facts      []Fact
+	Transcript []ChatEntry
 	// Summary is a short line above the list, such as "Since 14:05: 2 assigned, 1 mention".
 	Summary string
 	// Sections are lists of notifications under a small title; Items is one untitled list.
@@ -43,6 +44,15 @@ type TicketCard struct {
 
 // Fact is a label and value row in a light box.
 type Fact struct{ Label, Value string }
+
+// ChatEntry is one message in a rendered chat transcript.
+type ChatEntry struct {
+	Author      string
+	Role        string // "visitor", "ai", or "team"
+	Time        string
+	Lines       []string
+	Attachments []string
+}
 
 // Section is a titled list of notifications. Urgent sections lead and their title is red.
 type Section struct {
@@ -140,6 +150,24 @@ func renderText(e Email) string {
 	if len(e.Facts) > 0 {
 		line("")
 	}
+	if len(e.Transcript) > 0 {
+		line("CONVERSATION")
+		line("")
+		for _, m := range e.Transcript {
+			head := m.Author
+			if m.Time != "" {
+				head += " (" + m.Time + ")"
+			}
+			line(head)
+			for _, p := range m.Lines {
+				line(p)
+			}
+			for _, a := range m.Attachments {
+				line("[Attachment: " + a + "]")
+			}
+			line("")
+		}
+	}
 	if e.Summary != "" {
 		line(e.Summary)
 		line("")
@@ -213,6 +241,19 @@ var msoParts = map[string]string{
 const fontStack = `Geist,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif`
 const monoStack = `'Geist Mono',ui-monospace,SFMono-Regular,Menlo,Consolas,monospace`
 
+func toneCSS(s string) template.CSS {
+	if len(s) == 7 && s[0] == '#' {
+		return template.CSS("background:" + s)
+	}
+	return template.CSS("background:#8A8A8A")
+}
+
+var roleColors = map[string]string{
+	"visitor": "#14B8A6",
+	"ai":      "#8B5CF6",
+	"team":    "#3B82F6",
+}
+
 var layoutTmpl = template.Must(template.New("layout").Funcs(template.FuncMap{
 	"url":   func(u string) template.URL { return template.URL(SafeURL(u)) },
 	"font":  func() template.CSS { return template.CSS("font-family:" + fontStack) },
@@ -220,12 +261,10 @@ var layoutTmpl = template.Must(template.New("layout").Funcs(template.FuncMap{
 	"last":  func(i int, list []Item) bool { return i == len(list)-1 },
 	"last2": func(i int, list []Section) bool { return i == len(list)-1 },
 	// Outlook's conditional comments; html/template drops comments written in the template.
-	"mso": func(part string) template.HTML { return template.HTML(msoParts[part]) },
-	"tone": func(s string) template.CSS {
-		if len(s) == 7 && s[0] == '#' {
-			return template.CSS("background:" + s)
-		}
-		return template.CSS("background:#8A8A8A")
+	"mso":  func(part string) template.HTML { return template.HTML(msoParts[part]) },
+	"tone": toneCSS,
+	"roleTone": func(role string) template.CSS {
+		return toneCSS(roleColors[role])
 	},
 }).Parse(`<!doctype html>
 <html lang="en" xmlns="http://www.w3.org/1999/xhtml" xmlns:o="urn:schemas-microsoft-com:office:office">
@@ -315,6 +354,23 @@ a{text-decoration:none}
 <td class="od-muted{{if $i}} od-rule{{end}}" style="padding:10px 12px 10px 0;{{if $i}}border-top:1px solid #ECECEC;{{end}}{{font}};font-size:13px;line-height:20px;color:#8A8A8A;white-space:nowrap" valign="top">{{$f.Label}}</td>
 <td class="od-ink{{if $i}} od-rule{{end}}" align="right" style="padding:10px 0;{{if $i}}border-top:1px solid #ECECEC;{{end}}{{font}};font-size:14px;line-height:20px;font-weight:500;color:#0A0A0A" valign="top">{{$f.Value}}</td>
 </tr>{{end}}
+</table>
+</td></tr></table>
+{{end}}
+{{if .Transcript}}<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:6px 0 20px;border-collapse:separate">
+<tr><td class="od-muted" style="padding:0 0 6px;{{mono}};font-size:11px;line-height:16px;letter-spacing:0.06em;text-transform:uppercase;color:#8A8A8A">Conversation</td></tr>
+<tr><td class="od-box" bgcolor="#FAFAFA" style="background:#FAFAFA;border:1px solid #E4E4E4;border-radius:8px;padding:4px 18px">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+{{range $i, $m := .Transcript}}<tr>
+<td class="{{if $i}}od-rule{{end}}" style="padding:12px 0;{{if $i}}border-top:1px solid #ECECEC;{{end}}">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr>
+<td valign="middle" width="14" style="width:14px;padding:0 6px 0 0"><table role="presentation" cellpadding="0" cellspacing="0" border="0" style="border-collapse:separate"><tr><td width="8" height="8" style="width:8px;height:8px;{{roleTone $m.Role}};border-radius:4px;font-size:0;line-height:0">&nbsp;</td></tr></table></td>
+<td valign="middle" class="od-ink" style="{{font}};font-size:13px;line-height:18px;font-weight:600;color:#0A0A0A">{{$m.Author}}</td>
+<td valign="middle" align="right" class="od-muted" style="{{font}};font-size:12px;line-height:18px;color:#8A8A8A;white-space:nowrap">{{$m.Time}}</td>
+</tr></table>
+{{range $m.Lines}}<p class="od-body" style="margin:6px 0 0;{{font}};font-size:14px;line-height:22px;color:#404040">{{.}}</p>
+{{end}}{{range $m.Attachments}}<p class="od-muted" style="margin:6px 0 0;{{mono}};font-size:12px;line-height:18px;color:#8A8A8A">Attachment: {{.}}</p>
+{{end}}</td></tr>{{end}}
 </table>
 </td></tr></table>
 {{end}}

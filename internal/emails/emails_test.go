@@ -225,3 +225,145 @@ func TestWhenFollowsClock(t *testing.T) {
 		t.Errorf("12-hour summary:\n%s", m.Text)
 	}
 }
+
+func TestWidgetForwardAndNotificationTranscript(t *testing.T) {
+	s := Site{AppURL: "https://desk.example", APIURL: "https://desk.example"}
+	wid, tid := uuid.New(), uuid.New()
+	now := time.Date(2026, 11, 28, 21, 15, 0, 0, time.UTC)
+
+	mail := WidgetForward(s, WidgetForwardData{
+		WorkspaceID:   wid,
+		TicketID:      tid,
+		TicketNumber:  42,
+		TicketSubject: "Hi",
+		Brand:         "MuviSafe",
+		VisitorName:   "Ali",
+		VisitorEmail:  "ali@example.com",
+		PageURL:       "https://muvisafe.com/en/discover",
+		Messages: []ChatMessage{
+			{Author: "Ali", Role: "visitor", Body: "Hi", CreatedAt: now.Add(-2 * time.Minute)},
+			{Author: "MuviSafe Assistant (AI)", Role: "ai", Body: "Hi Ali! How can I help today?", CreatedAt: now.Add(-90 * time.Second)},
+			{Author: "Ali", Role: "visitor", Body: "Does Netflix work in TR?", CreatedAt: now.Add(-time.Minute)},
+			{Author: "MuviSafe Assistant (AI)", Role: "ai", Body: "Yes, MuviSafe works in every country with Netflix.", Attachments: []string{"guide.png"}, CreatedAt: now},
+		},
+		Now: now,
+	})
+	if mail.Subject != "MuviSafe #42: Hi" {
+		t.Fatalf("subject = %q", mail.Subject)
+	}
+	if mail.Headers["Reply-To"] != "ali@example.com" {
+		t.Fatalf("reply-to = %q", mail.Headers["Reply-To"])
+	}
+	if mail.Headers["References"] != "<ticket-"+tid.String()+"@desk.example>" {
+		t.Fatalf("references = %q", mail.Headers["References"])
+	}
+	for _, want := range []string{
+		"AI replied on chat #42",
+		"AI replied",
+		"https://muvisafe.com/en/discover",
+		"Does Netflix work in TR?",
+		"Yes, MuviSafe works in every country with Netflix.",
+		"[Attachment: guide.png]",
+		"Attachments are available in the conversation.",
+		"https://desk.example/inbox/all/" + tid.String() + "?ws=" + wid.String(),
+	} {
+		if !strings.Contains(mail.Text, want) {
+			t.Errorf("text missing %q\n%s", want, mail.Text)
+		}
+	}
+	if strings.Contains(mail.Subject, "—") || strings.Contains(mail.Text, "—") || strings.Contains(mail.HTML, "—") {
+		t.Error("em dash in output")
+	}
+	if !strings.Contains(mail.HTML, "Does Netflix work in TR?") || !strings.Contains(mail.HTML, "guide.png") {
+		t.Errorf("html missing message or attachment")
+	}
+
+	handoff := WidgetForward(s, WidgetForwardData{
+		WorkspaceID:   wid,
+		TicketID:      tid,
+		TicketNumber:  42,
+		TicketSubject: "Hi",
+		Brand:         "MuviSafe",
+		VisitorName:   "Ali",
+		HandedOff:     true,
+		Messages: []ChatMessage{
+			{Author: "Ali", Role: "visitor", Body: "Can a person check my account?", CreatedAt: now},
+		},
+		Now: now,
+	})
+	if handoff.Subject != mail.Subject || handoff.Headers["References"] != mail.Headers["References"] {
+		t.Fatalf("handoff threading mismatch: %q vs %q", handoff.Subject, mail.Subject)
+	}
+	if !strings.Contains(handoff.Text, "Chat #42 handed off to team") || !strings.Contains(handoff.Text, "Handed off to team") {
+		t.Fatalf("handoff status missing:\n%s", handoff.Text)
+	}
+	if handoff.Headers["Reply-To"] != "" {
+		t.Fatalf("unexpected reply-to when VisitorEmail is empty: %q", handoff.Headers["Reply-To"])
+	}
+
+	// Malformed Reply-To is omitted and zero TicketID omits button/References safely.
+	teamReply := WidgetForward(s, WidgetForwardData{
+		WorkspaceID:  wid,
+		Brand:        "MuviSafe",
+		VisitorEmail: "not an email address",
+		Messages: []ChatMessage{
+			{Author: "Ali", Role: "visitor", Body: "", CreatedAt: now.Add(-time.Minute)},
+			{Author: "Maya", Role: "team", Body: "Fixed on our side.", CreatedAt: now},
+		},
+		Now: now,
+	})
+	if teamReply.Headers["Reply-To"] != "" || teamReply.Headers["References"] != "" || teamReply.Subject != "New message for MuviSafe" {
+		t.Fatalf("unexpected team reply metadata: %q %v", teamReply.Subject, teamReply.Headers)
+	}
+	if !strings.Contains(teamReply.Text, "Team replied") || strings.Contains(teamReply.Text, "/inbox/all/00000000") {
+		t.Fatalf("unexpected team reply text:\n%s", teamReply.Text)
+	}
+
+	// Oversized conversations truncate from the front with a note (both by slice cap and Omitted count).
+	many := make([]ChatMessage, MaxTranscriptMessages+5)
+	for i := range many {
+		many[i] = ChatMessage{Author: "Ali", Role: "visitor", Body: "Turn " + string(rune('A'+i%26)), CreatedAt: now}
+	}
+	many[0].Body = "Very first message"
+	trimmed := WidgetForward(s, WidgetForwardData{
+		WorkspaceID:  wid,
+		TicketID:     tid,
+		TicketNumber: 43,
+		Brand:        "MuviSafe",
+		Messages:     many,
+		Now:          now,
+	})
+	if strings.Contains(trimmed.Text, "Very first message") || !strings.Contains(trimmed.Text, "5 earlier messages omitted") || strings.Contains(trimmed.Text, "—") {
+		t.Fatalf("expected truncation notice without em dash:\n%s", trimmed.Text)
+	}
+
+	// Single-ticket notifications render their attached chat transcript and any omission count.
+	entries, _ := FormatTranscript([]ChatMessage{
+		{Author: "Ali", Role: "visitor", Body: "Hi", CreatedAt: now.Add(-time.Minute)},
+		{Author: "MuviSafe Assistant (AI)", Role: "ai", Body: "Connecting you to the team.", CreatedAt: now},
+	}, now, time.UTC, "")
+	notif := Notifications(s, Batch{
+		WorkspaceID: wid,
+		Workspace:   "MuviSafe",
+		Notes: []Note{{
+			ID:                uuid.New(),
+			Type:              "ai_handoff",
+			TicketID:          &tid,
+			TicketNumber:      42,
+			TicketSubject:     "Hi",
+			Data:              map[string]any{"via": "contact", "contact": map[string]any{"name": "Ali"}},
+			Transcript:        entries,
+			TranscriptOmitted: 12,
+			CreatedAt:         now,
+		}},
+		Now: now,
+	})
+	for _, want := range []string{"Connecting you to the team.", "12 earlier messages omitted"} {
+		if !strings.Contains(notif.Text, want) || !strings.Contains(notif.HTML, want) {
+			t.Fatalf("notification missing %q:\n%s", want, notif.Text)
+		}
+	}
+	if strings.Contains(notif.Text, "—") || strings.Contains(notif.HTML, "—") {
+		t.Error("em dash in notification transcript")
+	}
+}
