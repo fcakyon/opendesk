@@ -19,7 +19,7 @@ jobs:
       SMTP_USERNAME: validation-only
       SMTP_PASSWORD: validation-only
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: npx --yes --package=openship@0.9.11 openship --json config validate
       - run: |
           curl -fsSL https://github.com/docker/compose/releases/download/v5.7.0/docker-compose-linux-x86_64 -o /tmp/docker-compose
