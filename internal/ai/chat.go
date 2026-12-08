@@ -30,6 +30,9 @@ type ToolCall struct {
 	ID    string          `json:"id"`
 	Name  string          `json:"name"`
 	Input json.RawMessage `json:"input"`
+	// ExtraContent preserves provider-specific call metadata (such as Gemini thought_signature)
+	// across multi-turn OpenAI-compatible tool conversations.
+	ExtraContent json.RawMessage `json:"extra_content,omitempty"`
 }
 
 // ToolResult answers a ToolCall. Content is what the model reads.

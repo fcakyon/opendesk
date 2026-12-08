@@ -130,6 +130,7 @@ type oaToolCall struct {
 		Name      string `json:"name,omitempty"`
 		Arguments string `json:"arguments"`
 	} `json:"function"`
+	ExtraContent json.RawMessage `json:"extra_content,omitempty"`
 }
 
 type oaChatMessage struct {
@@ -153,7 +154,7 @@ func (o *OpenAI) chatBody(req ChatRequest) map[string]any {
 				m.Content = strPtr(t.Text)
 			}
 			for _, c := range t.Calls {
-				tc := oaToolCall{ID: c.ID, Type: "function"}
+				tc := oaToolCall{ID: c.ID, Type: "function", ExtraContent: c.ExtraContent}
 				tc.Function.Name = c.Name
 				tc.Function.Arguments = string(c.Input)
 				if tc.Function.Arguments == "" {
@@ -212,8 +213,9 @@ func (o *OpenAI) Chat(ctx context.Context, req ChatRequest, onDelta func(string)
 	out := ChatResponse{Model: req.Model}
 	var text strings.Builder
 	type partial struct {
-		id, name string
-		args     strings.Builder
+		id, name     string
+		args         strings.Builder
+		extraContent json.RawMessage
 	}
 	calls := map[int]*partial{}
 	sc := bufio.NewScanner(res.Body)
@@ -260,6 +262,9 @@ func (o *OpenAI) Chat(ctx context.Context, req ChatRequest, onDelta func(string)
 				if tc.Function.Name != "" {
 					pc.name = tc.Function.Name
 				}
+				if len(tc.ExtraContent) > 0 && strings.TrimSpace(string(tc.ExtraContent)) != "null" {
+					pc.extraContent = append(json.RawMessage(nil), tc.ExtraContent...)
+				}
 				pc.args.WriteString(tc.Function.Arguments)
 			}
 			if c.FinishReason != "" {
@@ -294,7 +299,12 @@ func (o *OpenAI) Chat(ctx context.Context, req ChatRequest, onDelta func(string)
 		if id == "" {
 			id = "call_" + pc.name
 		}
-		out.Calls = append(out.Calls, ToolCall{ID: id, Name: pc.name, Input: json.RawMessage(args)})
+		out.Calls = append(out.Calls, ToolCall{
+			ID:           id,
+			Name:         pc.name,
+			Input:        json.RawMessage(args),
+			ExtraContent: pc.extraContent,
+		})
 	}
 	out.Text = text.String()
 	return out, nil
