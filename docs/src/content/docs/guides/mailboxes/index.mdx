@@ -10,7 +10,9 @@ import Callout from '../../../../components/Callout.astro';
 import Legend from '../../../../components/Legend.astro';
 import Fold from '../../../../components/Fold.astro';
 
-A **mailbox** is a support address, such as `support@example.com`, connected to your workspace. Mail that arrives there becomes a ticket in the inbox, and your team's replies go back out from the same address, so customers see the address they wrote to.
+A **mailbox** is a support address, such as `support@example.com`, connected to your workspace. Mail that arrives there becomes a ticket in the inbox, and your team's replies go back out from the same address, so customers see the address they wrote to. Settings lists them as **Ticket mailboxes**.
+
+A ticket mailbox is not a mail account under **Mail** in the sidebar. A mail account is read and answered there like a mail client, and its mail never becomes tickets on its own. See [Collab](/guides/collab/#mail-or-tickets).
 
 Every mailbox has two halves:
 
@@ -28,9 +30,9 @@ On your own instance, mailboxes can also receive over IMAP, which is on by defau
 ## Add a mailbox
 
 <Steps>
-<Step title="Open Settings, then Mailboxes">
+<Step title="Open Settings, then Ticket mailboxes">
 
-Click **Settings** at the bottom of the sidebar, then **Mailboxes** under **Channels**. Managing mailboxes needs the admin role.
+Click **Settings** at the bottom of the sidebar, then **Ticket mailboxes** under **Channels**. Managing mailboxes needs the admin role.
 
 <Screenshot src="/guides/mailboxes/open-settings" alt="The app with Settings ringed in the main sidebar as 1 and Mailboxes ringed in the settings menu as 2" />
 
@@ -169,7 +171,7 @@ The same causes show on a connected mailbox when **Test connection** fails.
 
 ## Manage your mailboxes
 
-The **Mailboxes** page lists every address with how it connects and whether it is working.
+The **Ticket mailboxes** page lists every address with how it connects and whether it is working.
 
 <Screenshot src="/guides/mailboxes/overview" alt="The Mailboxes settings page: the Add mailbox button, a summary of active and failing mailboxes, and a table of six mailboxes with their connection, team, status and last sync, each part numbered" />
 
@@ -262,6 +264,8 @@ Your shop, billing or booking system may send a customer an order confirmation f
 It counts as your own mail when it comes from a mailbox address or an alias, or from another address at the domain of one of your mailboxes (not a public provider like gmail.com) when it passed DMARC and names none of your addresses in **To**. Mail written to your mailbox, like a colleague asking about a customer they copy, keeps the colleague as the contact.
 
 A ticket whose contact is one of your mailbox addresses or aliases, such as one opened by such mail before, moves to the first person from outside who answers it, as long as the conversation was written to them. The timeline says so.
+
+Mail from a system at another domain, like a shop platform or a booking service, isn't recognised as yours, so its copy opens a ticket with that system's address as the contact. When the person it was written to answers, the ticket moves to them, and your replies go to them instead of back to the system. This happens when the copy reached your mailbox as a **Bcc** or a forward (none of your addresses in **To** or **Cc**), or came from a no-reply address. A customer who writes to someone else with your mailbox in **Cc** keeps their ticket when that someone answers.
 
 </Fold>
 

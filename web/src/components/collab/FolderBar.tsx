@@ -197,7 +197,10 @@ export function FolderBar({
   folderMap,
   counts,
   prefs,
+  trailing,
 }: {
+  /** Shown at the end of the bar: the list's filter by address, where there is room for it. */
+  trailing?: ReactNode;
   /** The route's box ("folder" when a folder is open). */
   box: string;
   /** The account the page is in, when it is one account. */
@@ -272,7 +275,10 @@ export function FolderBar({
   }));
   if (extra)
     items.push({ id: extra.id, label: extra.label, icon: extra.icon, count: pickCount(tabBadge(prefs, extra.id), extra.nums), active: true, link: null, folder });
-  const providerOf = (f: MailFolder | undefined) => (f ? accounts.find((a) => a.id === f.account_id)?.provider : undefined);
+  const providerOf = (f: MailFolder | undefined) => {
+    const owner = f && accounts.find((a) => a.id === f.account_id);
+    return owner?.microsoft_shared_mailbox ? undefined : owner?.provider;
+  };
 
   // The tabs scroll sideways when they don't fit (a narrow list beside an open conversation,
   // or many tabs): arrows show while there is more on that side, the wheel scrolls too, and
@@ -334,7 +340,7 @@ export function FolderBar({
 
   return (
     <>
-      <nav aria-label={t("bar.label")} className="group/bar flex h-9 shrink-0 items-center gap-0.5 border-b border-line px-2">
+      <nav aria-label={t("bar.label")} className="group/bar flex h-9 shrink-0 items-center gap-0.5 px-2">
         <div className="relative flex min-w-0 shrink">
           <div
             ref={scrollRef}
@@ -391,7 +397,7 @@ export function FolderBar({
           </MenuTrigger>
           <MenuContent
             align="start"
-            className="max-h-[min(480px,var(--radix-dropdown-menu-content-available-height))] w-[232px] overflow-y-auto"
+            className="max-h-[min(480px,calc(var(--radix-dropdown-menu-content-available-height)/var(--od-zoom,1)))] w-[232px] overflow-y-auto"
             onCloseAutoFocus={(e) => {
               if (opening.current) e.preventDefault();
             }}
@@ -435,6 +441,7 @@ export function FolderBar({
             <SlidersHorizontal className="size-3.5" />
           </button>
         </Tooltip>
+        {trailing}
       </nav>
       <CustomizeTabs open={customizing} onOpenChange={setCustomizing} prefs={prefs} onChange={change} scope={scope} accounts={accounts} folderMap={folderMap} />
     </>

@@ -342,8 +342,14 @@ func (s *service) applyRemote(ctx context.Context, job *river.Job[jobs.CollabApp
 
 func (s *service) applyAtProvider(ctx context.Context, a *accountRow, args jobs.CollabApplyArgs) error {
 	msgs, err := actionMessages(ctx, s.d.DB.Pool, a, args.ThreadIDs)
-	if err != nil || len(msgs) == 0 {
+	if err != nil {
 		return err
+	}
+	if len(args.MessageIDs) > 0 {
+		msgs = slices.DeleteFunc(msgs, func(m actionMessage) bool { return !slices.Contains(args.MessageIDs, m.ID) })
+	}
+	if len(msgs) == 0 {
+		return nil
 	}
 	folders, err := loadFolders(ctx, s.d.DB.Pool, a.ID)
 	if err != nil {
@@ -409,9 +415,9 @@ func (m actionMessage) ref(threadRemoteID string) MessageRef {
 
 // storeSent stores a message the account just sent (raw is what was sent, Bcc included)
 // in its conversation (threadID, else found from its headers, else new) and in Sent, with
-// sent_by, and publishes collab.changed. A non-zero snoozeUntil snoozes the conversation in the
-// same transaction (Send and snooze). It returns the stored message's id.
-func (s *service) storeSent(ctx context.Context, a *accountRow, raw []byte, ref SentRef, sentBy uuid.UUID, threadID *uuid.UUID, snoozeUntil time.Time) (uuid.UUID, error) {
+// sent_by, and publishes collab.changed. In the same transaction it snoozes the conversation
+// (Send and snooze) and schedules a follow-up when after asks. It returns the stored message's id.
+func (s *service) storeSent(ctx context.Context, a *accountRow, raw []byte, ref SentRef, sentBy uuid.UUID, threadID *uuid.UUID, after afterSend) (uuid.UUID, error) {
 	p, err := s.newPass(ctx, s.d.DB.Pool, a)
 	if err != nil {
 		return uuid.Nil, err
@@ -442,7 +448,7 @@ func (s *service) storeSent(ctx context.Context, a *accountRow, raw []byte, ref 
 		if id, err = p.insert(ctx, tx, in); err != nil || id == uuid.Nil {
 			return err
 		}
-		if err := p.snoozeAfterSend(ctx, tx, id, snoozeUntil); err != nil {
+		if err := p.afterSend(ctx, tx, id, after); err != nil {
 			return err
 		}
 		// A reply sent instead of an AI draft of the conversation replaces it ("AI draft outcomes").

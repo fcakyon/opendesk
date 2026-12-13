@@ -45,7 +45,7 @@
       "inbox": "收件箱",
       "teams": "团队",
       "views": "视图",
-      "workspace": "工作区",
+      "workspace": "更多",
       "pages": "页面"
     },
     "show": "显示 {{name}}",
@@ -87,7 +87,7 @@
       "none": "无"
     },
     "pages": {
-      "workspace": "工作区页面",
+      "workspace": "所有人的页面",
       "teamspaces": "团队空间",
       "private": "私有页面",
       "today": "今日笔记",
@@ -99,6 +99,7 @@
   "list": {
     "label": "会话",
     "search": "搜索邮件",
+    "searchIn": "搜索{{place}}",
     "selectAll": "全选",
     "selected_other": "已选择 {{count}} 个",
     "dragging_other": "{{count}} 个会话",
@@ -171,7 +172,9 @@
     "firstSelected_other": "已选择 {{scope}} 中的前 {{count}} 个会话。",
     "selectEveryMatching": "选择与搜索匹配的所有会话",
     "folderSelectedMatching_other": "与搜索匹配的全部 {{count}} 个会话已选中。",
-    "firstSelectedMatching_other": "已选择与搜索匹配的前 {{count}} 个会话。"
+    "firstSelectedMatching_other": "已选择与搜索匹配的前 {{count}} 个会话。",
+    "unreadCount": "{{n}} 封未读",
+    "nothingUnread": "没有未读邮件"
   },
   "action": {
     "archive": "归档",
@@ -219,7 +222,8 @@
     "newTab": "在新标签页打开",
     "copyForAgent": "复制给 AI 智能体",
     "copiedForAgent": "已复制，请粘贴到你的 AI 智能体中。",
-    "copyFailed": "复制失败，请重试。"
+    "copyFailed": "复制失败，请重试。",
+    "moveShort": "移动"
   },
   "drop": {
     "otherAccount": "这些会话属于另一个账户。",
@@ -254,6 +258,8 @@
     "notFound": "这个会话已不存在",
     "notFoundHint": "它已被删除、移出你的访问范围，或所属账户已断开连接。",
     "back": "返回列表",
+    "hideList": "隐藏列表",
+    "showList": "显示列表",
     "snoozedUntil": "已稍后处理至 {{when}}",
     "sharedWith": "已共享给 {{who}}",
     "assignedTo": "分配给 {{who}}",
@@ -288,7 +294,8 @@
     "toAlias": "发给 {{email}}",
     "toAliasHint": "发送至该地址。显示它的邮件",
     "onTicket": "关联工单 #{{number}}",
-    "ticketHint": "从工单回复：{{subject}}。打开工单"
+    "ticketHint": "从工单回复：{{subject}}。打开工单",
+    "replyToName": "回复 {{name}}"
   },
   "composer": {
     "to": "收件人",
@@ -330,6 +337,7 @@
     "close": "关闭",
     "noAccount": "连接邮件账户后才能发送邮件",
     "fwdTitle": "转发的邮件",
+    "replyQuoteTitle": "原始邮件",
     "fwdFrom": "发件人",
     "fwdDate": "日期",
     "fwdSubject": "主题",
@@ -456,6 +464,8 @@
       "oauth_state": "登录已过期，或来自其他浏览器。请重试。",
       "access_denied": "登录被取消，或被 Google 阻止。在 Google Workspace 上，可能需要管理员先信任 opendesk：相关步骤见“连接账户”的 Google 部分。",
       "provider_error": "服务商拒绝了连接。请稍后重试。",
+      "shared_mailbox_permissions": "Microsoft 未授予共享邮件权限。请让 Microsoft 365 管理员批准相关权限，然后重试。",
+      "shared_mailbox_access": "Microsoft 无法打开此共享邮箱。请检查邮箱地址，并使用对此邮箱具有完全访问权限的 Microsoft 365 帐户登录。",
       "account_conflict": "此工作区里已有人连接了该地址。",
       "collab_required": "Pro 和 Premium 套餐包含 Collab。升级后即可使用。",
       "forbidden": "你不能在此工作区连接账户。",
@@ -477,6 +487,12 @@
     "googleHint": "Gmail 和 Google Workspace",
     "microsoft": "Microsoft",
     "microsoftHint": "Outlook 和 Microsoft 365",
+    "microsoftShared": {
+      "add": "添加 Microsoft 365 共享邮箱",
+      "address": "共享邮箱地址",
+      "addressHint": "请输入共享邮箱的主电子邮件地址。",
+      "loginHint": "你的 Microsoft 365 登录地址"
+    },
     "imap": "其他（IMAP）",
     "imapHint": "任何支持 IMAP 和 SMTP 的服务器",
     "none": "此实例还没有配置任何服务商。请联系实例管理员添加 Google 或 Microsoft 客户端，或开启 IMAP。",
@@ -567,7 +583,10 @@
       "title": "回复方式",
       "hint": "所有人从此账户回复邮件时的默认方式",
       "replyAll": "默认全部回复",
-      "replyAllHint": "从此账户回复时，默认先走“全部回复”。按 r 仍然只回复发件人，按 a 回复所有人。"
+      "replyAllHint": "从此账户回复时，默认先走“全部回复”。按 r 仍然只回复发件人，按 a 回复所有人。",
+      "fileAnswered": "将已回复的邮件移至",
+      "fileAnsweredHint": "有人从 opendesk 回复后，所回复的那封邮件会在回复发出后从收件箱移到此文件夹。之后收到的邮件仍留在收件箱。开启后从服务商自己的应用发送的回复也会这样处理。",
+      "fileAnsweredOff": "留在收件箱"
     },
     "server": "服务器设置",
     "serverHint": "新设置会先测试再保存",
@@ -624,6 +643,7 @@
       },
       "none": {
         "microsoft": "重新连接账户后即可在这里查看和修改它的 Outlook 自动回复。",
+        "microsoftShared": "请在 Outlook 中管理此共享邮箱的自动答复。",
         "imap": "IMAP 服务器不向应用共享自动回复。请在你的邮件服务商处设置。"
       },
       "start": "开始",
@@ -652,7 +672,8 @@
     "goMail": "转到邮件",
     "compose": "撰写邮件",
     "account": "邮件账户",
-    "group": "邮件"
+    "group": "邮件",
+    "seeAll": "查看“{{query}}”的全部邮件"
   },
   "notifications": {
     "assigned": "{{who}} 给你分配了一个会话",
@@ -1094,7 +1115,7 @@
     },
     "minimal": {
       "name": "极简",
-      "hint": "收藏、收件箱、邮件和页面。团队、视图和工作区会隐藏。"
+      "hint": "收藏、收件箱、邮件和页面。团队、视图和“更多”会隐藏。"
     }
   },
   "section": {

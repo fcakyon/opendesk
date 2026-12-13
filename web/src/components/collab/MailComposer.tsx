@@ -15,12 +15,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { create } from "zustand";
 import { api, type CollabDraftBody, type CollabSendBody } from "@/lib/api/endpoints";
+import { compose } from "@/lib/collab/compose";
+import { sendQuery } from "@/lib/collab/sendQuery";
 import { isApiError } from "@/lib/api/client";
 import type { Attachment, MailAccount, MailAddress, MailAttachment, MailIdentity, MailMessage, MailThreadDetail } from "@/lib/api/types";
 import { defaultIdentity, findIdentity, fromLabel, identitySignature, sendableIdentities } from "@/lib/collab/identities";
 import { escapeHtml, isBlankHtml } from "@/lib/collab/html";
 import { sanitizeHtml } from "@/lib/sanitize";
-import { forwardHeader, replyRecipients, replySubject, type ComposeMode } from "@/lib/collab/recipients";
+import { quotedMessageHeader, replyRecipients, replySubject, type ComposeMode } from "@/lib/collab/recipients";
 import { bytes, fullDate } from "@/lib/format";
 import { cn } from "@/lib/cn";
 import { q, qk } from "@/lib/queries";
@@ -35,9 +37,11 @@ import { Switch } from "@/components/ui/switch";
 import { toast } from "@/components/ui/toast";
 import { Tooltip } from "@/components/ui/tooltip";
 import { AccountDot } from "./bits";
+import { FollowUpMenu } from "./FollowUps";
 import { MailSavedReplyButton, useMailSavedReplies } from "./MailSavedReplies";
-import { holdSend, reopenDraft, undoSendSeconds } from "./outbox";
+import { holdSend, markSending, reopenDraft, undoSendSeconds } from "./outbox";
 import { RecipientField } from "./RecipientField";
+import { ReplyQuote, splitReplyQuote } from "./ReplyQuote";
 
 type Upload = { key: string; file: File; status: "uploading" | "done" | "error"; attachment?: Attachment; preview?: string };
 
@@ -50,31 +54,52 @@ export type ComposerDraft = {
   html: string;
   showCc: boolean;
   showBcc: boolean;
+  /** The original, captured when writing starts so new incoming mail cannot change the reply target. */
+  messageId?: string;
   /** The draft it is saved as (the /v1/collab/drafts id), once saved. */
   draftId?: string | null;
+  /** The conversation of the stored draft it opened, if any. */
+  threadId?: string;
   /** The draft's own files (not inline images), kept on it while listed. */
   kept?: MailAttachment[];
   /** The account's address it goes out from; the account's default when not set. */
   from?: string;
+  /** Follow up this many hours after it goes out when nobody has written since; 0 or unset: no follow-up. */
+  followUpHours?: number;
 };
 
 // Inline drafts survive moving between conversations (memory only).
 const useDrafts = create<Record<string, ComposerDraft>>(() => ({}));
+
+/** A composer on screen, as stopComposers reaches it. */
+type LiveComposer = { thread: () => string | null; stop: () => Promise<void> };
+const live = new Set<LiveComposer>();
+
+/**
+ * Stops writing in these conversations before their drafts are discarded elsewhere (the Drafts
+ * list): their composers save nothing more and close (once a save under way has settled, so the
+ * draft it saved is the one discarded), and their unsent text kept in memory goes, so nothing
+ * makes the draft again.
+ */
+export async function stopComposers(threadIds: ReadonlySet<string>): Promise<void> {
+  useDrafts.setState((s) => Object.fromEntries(Object.entries(s).filter(([id]) => !threadIds.has(id))), true);
+  await Promise.all([...live].filter((c) => threadIds.has(c.thread() ?? "")).map((c) => c.stop()));
+}
 
 /** What the account adds under what you write: its signature, as one block sent as stored. */
 function withSignature(signature: string | undefined) {
   return signature && !isBlankHtml(signature) ? `<p></p><p></p>${signatureBlockHtml(signature)}` : "<p></p>";
 }
 
-/** A fresh draft for a mode: who it goes to, its subject, and the signature (and the original, forwarding). */
+/** A fresh draft with its recipients, subject, signature and editable quote. */
 export function startDraft(
   mode: ComposeMode,
-  opts: { message?: MailMessage; ownEmail: string | readonly string[]; signature?: string; subject?: string; forwardBlock?: string; from?: string },
+  opts: { message?: MailMessage; ownEmail: string | readonly string[]; signature?: string; subject?: string; quote?: string; from?: string },
 ): ComposerDraft {
   const r = opts.message ? replyRecipients(opts.message, opts.ownEmail, mode) : { to: [], cc: [] };
   const subject = opts.message ? replySubject(opts.message.subject, mode) : (opts.subject ?? "");
-  const html = withSignature(opts.signature) + (mode === "forward" && opts.forwardBlock ? opts.forwardBlock : "");
-  return { mode, to: r.to, cc: r.cc, bcc: [], subject, html, showCc: r.cc.length > 0, showBcc: false, from: opts.from };
+  const html = withSignature(opts.signature) + (mode === "new" ? "" : (opts.quote ?? ""));
+  return { mode, to: r.to, cc: r.cc, bcc: [], subject, html, showCc: r.cc.length > 0, showBcc: false, from: opts.from, messageId: opts.message?.id };
 }
 
 /** A stored draft, as the composer opens it: a reply when it answers a message, else new mail. */
@@ -90,6 +115,8 @@ export function draftFromMessage(m: MailMessage): ComposerDraft {
     showCc: m.cc.length > 0,
     showBcc: m.bcc.length > 0,
     draftId: m.draft_id ?? m.id,
+    messageId: m.in_reply_to_id ?? undefined,
+    threadId: m.thread_id,
     kept: m.attachments.filter((a) => !a.inline),
     from: m.from.email || undefined,
   };
@@ -170,6 +197,8 @@ export function MailComposer({ variant, threadId, accounts, accountId, onAccount
   latest.current = { draft, uploads, keptFiles, forwardFiles, accountId, message, fromEmail };
   const onDraftIdRef = useRef(onDraftId);
   onDraftIdRef.current = onDraftId;
+  // Its conversation: the one replied in, or the stored draft's (a new message's, once saved).
+  const thread = useRef<string | null>(threadId ?? initial.threadId ?? null);
 
   const contentOf = (s: typeof latest.current) => {
     const html = editor.current?.editor?.getHTML() ?? s.draft.html;
@@ -203,7 +232,7 @@ export function MailComposer({ variant, threadId, accounts, accountId, onAccount
       api.collab.drafts.create({
         account_id: s.accountId,
         mode: s.draft.mode,
-        message_id: s.draft.mode === "new" ? undefined : s.message?.id,
+        message_id: s.draft.mode === "new" ? undefined : (s.draft.messageId ?? s.message?.id),
         ...content,
         forward_attachments: s.draft.mode === "forward" ? s.forwardFiles : undefined,
       });
@@ -229,6 +258,7 @@ export function MailComposer({ variant, threadId, accounts, accountId, onAccount
         }
         draftIdRef.current = m.id;
         lastSaved.current = m;
+        thread.current = threadId ?? m.thread_id;
         setKeptFiles(m.attachments.filter((a) => !a.inline));
         setUploads((u) => u.filter((x) => !savedUploads.includes(x.key)));
         setDraftState((d) => {
@@ -269,9 +299,25 @@ export function MailComposer({ variant, threadId, accounts, accountId, onAccount
   const replyExtension = savedReplies.extension;
   // The signature block's settings button opens the account's settings (its signature and its addresses').
   const extensions = useMemo(
-    () => [SignatureBlock.configure({ onSettings: () => void navigate({ to: "/settings/mail-accounts/$accountId", params: { accountId: accountIdRef.current } }) }), replyExtension],
+    () => [SignatureBlock.configure({ onSettings: () => void navigate({ to: "/settings/mail-accounts/$accountId", params: { accountId: accountIdRef.current } }) }), ReplyQuote, replyExtension],
     [navigate, replyExtension],
   );
+
+  // Its drafts discarded from the Drafts list: it saves nothing more and closes.
+  useEffect(() => {
+    const c: LiveComposer = {
+      thread: () => thread.current,
+      stop: async () => {
+        gone.current = true;
+        if (timer.current) clearTimeout(timer.current);
+        timer.current = null;
+        await inflight.current;
+        if (variant === "floating") compose.close();
+      },
+    };
+    live.add(c);
+    return () => void live.delete(c);
+  }, [variant]);
 
   // Closing (or moving to another conversation) saves what is not saved yet.
   useEffect(
@@ -322,7 +368,8 @@ export function MailComposer({ variant, threadId, accounts, accountId, onAccount
     if (prevSignature.current === signature) return;
     prevSignature.current = signature;
     setDraftState((d) => {
-      const html = replaceSignature(d.html, signature) ?? (isBlankHtml(d.html) ? withSignature(signature) : d.html);
+      const { body, quoted } = splitReplyQuote(d.html);
+      const html = replaceSignature(d.html, signature) ?? (isBlankHtml(body) ? withSignature(signature) + quoted : d.html);
       return { ...d, html };
     });
   }, [signature]);
@@ -349,6 +396,8 @@ export function MailComposer({ variant, threadId, accounts, accountId, onAccount
   const recipients = draft.to.length + draft.cc.length + draft.bcc.length;
   const busy = uploads.some((u) => u.status === "uploading");
   const { data: workspace } = useQuery(q.workspace());
+  const { data: followUpSettings } = useQuery(q.mailFollowUpSettings());
+  const followUpsReady = !!followUpSettings?.configured;
   const snoozeUnavailable = account?.visibility === "shared" && account.handling_enabled
     ? undefined
     : t(account?.visibility === "private" ? "action.snoozeNeedsSharing" : "action.snoozeNeedsHandling");
@@ -359,10 +408,12 @@ export function MailComposer({ variant, threadId, accounts, accountId, onAccount
 
   const send = useMutation({
     // With a draft, the draft is sent (saved with what the composer shows first).
-    mutationFn: (v: { draftId: string | null; body: CollabSendBody; draftBody: CollabDraftBody; snoozeUntil?: string }) =>
-      v.draftId
-        ? api.collab.drafts.send(v.draftId, v.draftBody, v.snoozeUntil ? { query: { snooze_until: v.snoozeUntil } } : undefined)
-        : api.collab.send(v.body, v.snoozeUntil),
+    mutationFn: (v: { draftId: string | null; body: CollabSendBody; draftBody: CollabDraftBody; snoozeUntil?: string; followUpHours?: number }) => {
+      const query = sendQuery(v.snoozeUntil, v.followUpHours);
+      if (!v.draftId) return api.collab.send(v.body, query);
+      const unmark = markSending(v.draftId);
+      return api.collab.drafts.send(v.draftId, v.draftBody, query ? { query } : undefined).finally(unmark);
+    },
     onSuccess: (m, v) => {
       // The conversation shows it at once; collab.changed brings the rest.
       qc.setQueryData<MailThreadDetail>(qk.mailThread(m.thread_id), (old) => {
@@ -374,6 +425,10 @@ export function MailComposer({ variant, threadId, accounts, accountId, onAccount
       if (v.snoozeUntil) {
         void qc.invalidateQueries({ queryKey: qk.mailThread(m.thread_id) });
         void qc.invalidateQueries({ queryKey: qk.mailCounts });
+      }
+      if (v.followUpHours) {
+        void qc.invalidateQueries({ queryKey: qk.mailThread(m.thread_id) });
+        void qc.invalidateQueries({ queryKey: qk.mailFollowUps });
       }
       if (threadId) useDrafts.setState((s) => {
         const next = { ...s };
@@ -397,10 +452,10 @@ export function MailComposer({ variant, threadId, accounts, accountId, onAccount
     if (busy) return toast.error(t("composer.waitUploads"));
     if (!recipients) return toast.error(t("composer.needRecipient"));
     if (recipients > 100) return toast.error(t("composer.tooMany"));
-    // Nothing written but the signature: asked first, as Gmail does. Send sits where Reply
+    // Nothing written above the quote and signature: asked first, as Gmail does. Send sits where Reply
     // was clicked, so a double click must not mail a blank reply.
     const html = editor.current?.editor?.getHTML() ?? draft.html;
-    if (isBlankHtml(withoutSignature(html)) && !uploads.length && !keptFiles.length) {
+    if (isBlankHtml(withoutSignature(splitReplyQuote(html).body)) && !uploads.length && !keptFiles.length) {
       confirm.show(t("composer.emptyConfirm"), () => void sendNow(snoozeUntil), { title: t("composer.emptyTitle"), confirmLabel: t("composer.sendAnyway") });
       return;
     }
@@ -410,6 +465,8 @@ export function MailComposer({ variant, threadId, accounts, accountId, onAccount
   const sendNow = async (snoozeUntil?: string) => {
     if (send.isPending || holding.current) return;
     holding.current = true;
+    // Asked for only when the member's follow-up text is set (the menu offers it then).
+    const followUpHours = followUpsReady && draft.followUpHours ? draft.followUpHours : undefined;
     // A save on its way finishes first, so the draft it makes is the one sent.
     if (timer.current) clearTimeout(timer.current);
     timer.current = null;
@@ -427,7 +484,7 @@ export function MailComposer({ variant, threadId, accounts, accountId, onAccount
       if (saved && draftIdRef.current === saved.id) {
         gone.current = true;
         const inline = variant === "inline";
-        holdSend({ draftId: saved.id, from: fromEmail || account?.email || "", snoozeUntil, reopen: () => reopenDraft(saved, inline) }, seconds);
+        holdSend({ draftId: saved.id, from: fromEmail || account?.email || "", snoozeUntil, followUpHours, reopen: () => reopenDraft(saved, inline) }, seconds);
         if (threadId) useDrafts.setState((s) => {
           const next = { ...s };
           delete next[threadId];
@@ -451,10 +508,11 @@ export function MailComposer({ variant, threadId, accounts, accountId, onAccount
     send.mutate({
       draftId: draftIdRef.current,
       snoozeUntil,
+      followUpHours,
       body: {
         account_id: accountId,
         mode: draft.mode,
-        message_id: draft.mode === "new" ? undefined : message?.id,
+        message_id: draft.mode === "new" ? undefined : (draft.messageId ?? message?.id),
         ...content,
         forward_attachments: draft.mode === "forward" ? forwardFiles : undefined,
       },
@@ -490,7 +548,7 @@ export function MailComposer({ variant, threadId, accounts, accountId, onAccount
       }
       onDiscard?.(removed);
     };
-    const dirty = !!draftIdRef.current || !isBlankHtml(withoutSignature(draft.html)) || uploads.length > 0;
+    const dirty = !!draftIdRef.current || !isBlankHtml(withoutSignature(splitReplyQuote(draft.html).body)) || uploads.length > 0;
     if (!dirty) return clear();
     confirm.show(draftIdRef.current ? t("composer.discardDraftConfirm") : t("composer.discardConfirm"), clear, {
       title: draftIdRef.current ? t("composer.discardDraftTitle") : t("composer.discardTitle"),
@@ -661,6 +719,7 @@ export function MailComposer({ variant, threadId, accounts, accountId, onAccount
                 </Tooltip>
               }
             />
+            <FollowUpMenu hours={draft.followUpHours ?? 0} onChange={(h) => setDraft({ followUpHours: h })} disabled={saving || send.isPending} />
           </>
         }
         toolbarEnd={
@@ -774,12 +833,21 @@ export function MailComposer({ variant, threadId, accounts, accountId, onAccount
 /** A From picker value: the account and the address. */
 const fromValue = (accountId: string, email: string) => `${accountId}\n${email}`;
 
-/** The forward header and the original message, for the editor. */
-export function useForwardBlock(message: MailMessage | undefined): string {
+/** The original message quoted under a reply or forward, for the editor. */
+export function useMessageQuote(mode: ComposeMode | null, message: MailMessage | undefined): string {
   const { t } = useTranslation("collab");
   return useMemo(() => {
-    if (!message) return "";
-    const head = forwardHeader(message, { title: t("composer.fwdTitle"), from: t("composer.fwdFrom"), date: t("composer.fwdDate"), subject: t("composer.fwdSubject"), to: t("composer.fwdTo") }, fullDate(message.sent_at));
-    return `${head}<blockquote>${message.body_html ? sanitizeHtml(message.body_html) : `<p>${escapeHtml(message.body_text)}</p>`}</blockquote>`;
-  }, [message, t]);
+    if (!message || !mode || mode === "new") return "";
+    const forward = mode === "forward";
+    const head = quotedMessageHeader(message, {
+      title: forward ? t("composer.fwdTitle") : t("composer.replyQuoteTitle"),
+      from: t("composer.fwdFrom"), date: t("composer.fwdDate"), subject: t("composer.fwdSubject"),
+      to: t("composer.fwdTo"), cc: forward ? undefined : t("composer.cc"),
+    }, fullDate(message.sent_at));
+    if (forward) {
+      return `${head}<blockquote>${message.body_html ? sanitizeHtml(message.body_html) : `<p>${escapeHtml(message.body_text)}</p>`}</blockquote>`;
+    }
+    const text = escapeHtml(message.body_text).replace(/\r?\n/g, "<br>");
+    return `<blockquote class="gmail_quote">${head}<p>${text}</p></blockquote>`;
+  }, [message, mode, t]);
 }

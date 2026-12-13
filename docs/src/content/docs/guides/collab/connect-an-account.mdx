@@ -94,6 +94,8 @@ This is an IMAP connection. It shows the folders Gmail exposes over IMAP and kee
 
 Choose **Microsoft**, then **Continue with Microsoft**. Sign in and approve access. Work and school accounts and personal Outlook.com, Hotmail and Live accounts can connect. A Microsoft 365 organization may need its admin to approve opendesk first, as Microsoft explains during sign-in.
 
+For an Exchange Online shared mailbox, select **Add a Microsoft 365 shared mailbox** and enter its primary email address. Sign in with your own Microsoft 365 account that has **Full Access** to the mailbox. To send from the shared address, that account also needs Exchange **Send As**. With **Send on Behalf**, Exchange shows which user sent the message on behalf of the mailbox. Choose the opendesk audience as you would for any other mail account. Manage automatic replies and the shared mailbox's master categories in Outlook.
+
 ## Other providers
 
 Choose **Other (IMAP)** and enter your address. opendesk fills in servers for common hosts. The form shows app-password steps and a link for hosts such as iCloud, Yahoo, AOL, Fastmail, Zoho and Yandex. Use the password type your provider requires.
@@ -110,7 +112,7 @@ Read state, stars, folders, labels, archive, trash and spam sync both ways. Draf
 
 ### Check that an account is up to date
 
-Select one account in Mail. **Sync now** is beside the select-all checkbox above the list, including while conversations are selected. The icon spins while the app waits for the requested sync to finish. It stops waiting after a minute, so the icon stopping alone is not proof of success.
+Select one account in Mail. **Sync now** is beside **Search mail** above the list, including while conversations are selected. The icon spins while the app waits for the requested sync to finish. It stops waiting after a minute, so the icon stopping alone is not proof of success.
 
 Open **Settings**, **Mail accounts**, then the account. Under **Status**, check **Synced …**, the account's state and any **Last error**. **Sync now** is here too. If you see **Reconnect needed**, use **Reconnect** to approve access again. If the provider asks opendesk to wait, the error and next-try time explain the delay.
 

@@ -33,6 +33,7 @@ import {
   MessagesSquare,
   PanelsTopLeft,
   Palette,
+  Repeat,
   Plug,
   Route,
   Shield,
@@ -76,6 +77,7 @@ type NavPath =
   | "/settings/whatsapp"
   | "/settings/mail-accounts"
   | "/settings/mail-categories"
+  | "/settings/mail-follow-ups"
   | "/settings/brands"
   | "/settings/email-design"
   | "/settings/routing"
@@ -126,7 +128,6 @@ const groups: { title: keyof typeof navigation.groups; items: { to: NavPath; lab
       { to: "/settings/teams", label: "teams", icon: <UsersRound /> },
       { to: "/settings/pages", label: "pages", icon: <FileText /> },
       { to: "/settings/billing", label: "planAndBilling", icon: <CreditCard /> },
-      { to: "/settings/ai", label: "ai", icon: <Bot /> },
       { to: "/settings/integrations", label: "integrations", icon: <Plug /> },
       { to: "/settings/import", label: "import", icon: <ImportIcon /> },
     ],
@@ -154,15 +155,19 @@ const groups: { title: keyof typeof navigation.groups; items: { to: NavPath; lab
       { to: "/settings/support-channels", label: "supportChannels", icon: <MessageSquareShare /> },
       { to: "/settings/mail-accounts", label: "mailAccounts", icon: <AtSign /> },
       { to: "/settings/mail-categories", label: "mailCategories", icon: <PanelsTopLeft /> },
+      { to: "/settings/mail-follow-ups", label: "mailFollowUps", icon: <Repeat /> },
       { to: "/settings/routing", label: "routing", icon: <Route /> },
       { to: "/settings/brands", label: "brandsAndWidgets", icon: <MessageCircle /> },
       { to: "/settings/email-design", label: "emailDesign", icon: <Palette /> },
     ],
   },
   {
-    title: "aiAgent",
+    // Everything AI in one group: the workspace's AI (provider, models, features) first, then
+    // the agent that answers customers, which needs it.
+    title: "ai",
     items: [
-      { to: "/settings/ai/agent", label: "overview", icon: <LayoutDashboard /> },
+      { to: "/settings/ai", label: "aiGeneral", icon: <Bot /> },
+      { to: "/settings/ai/agent", label: "aiAgent", icon: <LayoutDashboard /> },
       { to: "/settings/ai/bots", label: "bots", icon: <Smile /> },
       { to: "/settings/ai/behaviour", label: "behaviour", icon: <SlidersHorizontal /> },
       { to: "/settings/ai/knowledge", label: "knowledge", icon: <BookOpen /> },
@@ -211,7 +216,7 @@ export default function SettingsLayout() {
   const path = useRouterState({ select: (s) => s.location.pathname });
   const navigate = useNavigate();
   const activeBrand = brands.find((b) => path === `/settings/brands/${b.id}` || path.startsWith(`/settings/brands/${b.id}/`))?.id;
-  // The longest matching entry wins, so /settings/ai/tools is Tools, not AI.
+  // The longest matching entry wins, so /settings/ai/tools is Tools, not General.
   const current = all
     .filter((i) => path === i.to || path.startsWith(`${i.to}/`))
     .sort((a, b) => b.to.length - a.to.length)[0]?.to;
@@ -234,6 +239,9 @@ export default function SettingsLayout() {
                     <Link
                       key={i.to}
                       to={i.to}
+                      // `active` picks the one current entry. Exact, so the router doesn't also mark
+                      // /settings/ai (General) current under /settings/ai/tools, or Brands on a brand.
+                      activeOptions={{ exact: true }}
                       aria-current={active ? "page" : undefined}
                       className={cn(
                         "group relative flex h-7 items-center gap-2.5 rounded-md px-2 text-[12.5px] outline-none transition-colors focus-visible:shadow-[0_0_0_2px_var(--focus)] [&_svg]:relative [&_svg]:z-10 [&_svg]:size-[14px] [&_svg]:shrink-0",

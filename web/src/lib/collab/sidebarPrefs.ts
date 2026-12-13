@@ -1,9 +1,9 @@
 // Each member's sidebar (contracts/collab.md SidebarPrefs): section order, what is
-// hidden, favorites, expanded accounts and two switches. Pure, so the sidebar, the
+// hidden, favorites, expanded accounts, a few switches and where Mail's list goes. Pure, so the sidebar, the
 // customize dialog and the optimistic save read the prefs the same way. Ids the app
 // does not know are kept as they are (another client may know them) and ignored here.
 
-import type { MailAccount, MailFolder, SidebarBadge, SidebarItem, SidebarPin, SidebarPrefs, SidebarSection, SidebarSectionId } from "../api/types";
+import type { MailAccount, MailFolder, SidebarBadge, SidebarItem, SidebarPin, SidebarPrefs, SidebarSection, SidebarSectionId, TicketDetailsPrefs } from "../api/types";
 import { hasBox, isTabBox, type TabBox } from "./boxes";
 
 export const SECTION_IDS: readonly SidebarSectionId[] = ["favorites", "inbox", "mail", "teams", "views", "pages", "workspace"];
@@ -29,7 +29,15 @@ export function defaultSidebarPrefs(): SidebarPrefs {
     names: {},
     icons: {},
     show_waiting_chats: false,
+    ticket_details: null,
+    mail_list: "beside",
   };
+}
+
+function readTicketDetails(v: unknown): TicketDetailsPrefs | null {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return null;
+  const folded = (v as { folded?: unknown }).folded;
+  return { folded: Array.isArray(folded) ? folded.filter((x): x is string => typeof x === "string") : [] };
 }
 
 const BADGES: readonly SidebarBadge[] = ["unread", "total", "count", "awaiting", "urgent", "overdue", "open", "none"];
@@ -61,6 +69,8 @@ export function normalizePrefs(p: Partial<SidebarPrefs> | null | undefined): Sid
     names: readStrings(p.names) ?? d.names,
     icons: readStrings(p.icons) ?? d.icons,
     show_waiting_chats: p.show_waiting_chats === true,
+    ticket_details: readTicketDetails(p.ticket_details),
+    mail_list: p.mail_list === "hidden" ? "hidden" : "beside",
   };
 }
 
