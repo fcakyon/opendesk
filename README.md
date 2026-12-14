@@ -89,10 +89,19 @@ You need Go, Node.js with pnpm, Elixir, and Docker for Postgres.
 git clone https://github.com/useopendesk/opendesk && cd opendesk
 cp .env.example .env
 make dev-db      # Postgres on localhost:55432
-make api         # the Go API and workers, with embedded NATS on :4222
-make realtime    # the Elixir gateway on :4000
+node --env-file=.env -e 'require("node:child_process").spawnSync("make", ["api"], {stdio: "inherit"})'
+node --env-file=.env -e 'require("node:child_process").spawnSync("make", ["realtime"], {stdio: "inherit"})'
 make web         # the web app on :5173
 ```
+
+The owner's local development can use 1Password instead of a plaintext `.env`:
+
+```bash
+op run --env-file=.env.template -- make api
+op run --env-file=.env.template -- make realtime
+```
+
+The API runs on port 8080 with embedded NATS on port 4222, and the realtime gateway runs on port 4000.
 
 Open `http://localhost:5173` and sign up. Until you configure a mail driver,
 verification and invitation emails are printed to the API log. `make site` and
