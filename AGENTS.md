@@ -38,6 +38,10 @@ the cloud (`NATS_URL`). Background jobs: River on Postgres. No Redis, no Kafka.
 Self-hosted = `opendesk` + `realtime` + `postgres` behind Caddy on one domain: `/socket`
 → realtime, everything else → opendesk, which also serves the web app (`SERVE_WEB=true`).
 
+## Owner local development
+
+See the README for the owner’s 1Password local development commands. The public `.env.example` flow remains available for contributors and self-hosters.
+
 ## Go conventions
 
 - Areas own packages: `internal/core` (auth, accounts, workspaces, members, API keys,
