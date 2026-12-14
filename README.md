@@ -94,7 +94,7 @@ node --env-file=.env -e 'process.exitCode = require("node:child_process").spawnS
 make web         # the web app on :5173
 ```
 
-The owner's local development can use 1Password instead of a plaintext `.env`. When reusing a database encrypted with a different key, supply that old key through `CREDENTIALS_KEY_PREVIOUS` until the key rotation completes:
+The owner's local development can use 1Password instead of a plaintext `.env`. When reusing a database encrypted with a different key, supply that old key as hex or base64 through `CREDENTIALS_KEY_PREVIOUS` until the key rotation completes. For a database using the built-in development key, first run `export CREDENTIALS_KEY_PREVIOUS=$(printf %s development-only-credentials-key | openssl base64 -A)`:
 
 ```bash
 op run --env-file=.env.template -- make api
