@@ -89,12 +89,12 @@ You need Go, Node.js with pnpm, Elixir, and Docker for Postgres.
 git clone https://github.com/useopendesk/opendesk && cd opendesk
 cp .env.example .env
 make dev-db      # Postgres on localhost:55432
-node --env-file=.env -e 'require("node:child_process").spawnSync("make", ["api"], {stdio: "inherit"})'
-node --env-file=.env -e 'require("node:child_process").spawnSync("make", ["realtime"], {stdio: "inherit"})'
+node --env-file=.env -e 'process.exitCode = require("node:child_process").spawnSync("make", ["api"], {stdio: "inherit"}).status ?? 1'
+node --env-file=.env -e 'process.exitCode = require("node:child_process").spawnSync("make", ["realtime"], {stdio: "inherit"}).status ?? 1'
 make web         # the web app on :5173
 ```
 
-The owner's local development can use 1Password instead of a plaintext `.env`:
+The owner's local development can use 1Password instead of a plaintext `.env`. When reusing a database encrypted with a different key, supply that old key through `CREDENTIALS_KEY_PREVIOUS` until the key rotation completes:
 
 ```bash
 op run --env-file=.env.template -- make api
