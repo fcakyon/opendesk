@@ -107,17 +107,18 @@ OpenShip imports every service in `docker-compose.yml`, optional profiles includ
 `/socket` to realtime and preserves the edge's forwarded address list, so the app and
 gateway use one trusted proxy hop. OpenShip owns TLS and Cloudflare DNS.
 Keep the generated runtime secrets, especially `CREDENTIALS_KEY`, in OpenShip and the
-ignored `.env` alongside database backups. The branch CI gates automatic deployments.
+`desk.akyonlabs.com` item in 1Password `agent-vault`, and back them up with the database.
+The branch CI gates automatic deployments.
 MuviSafe, Fast & Rational and My AI Patient use separate workspaces because AI source
 retrieval is workspace-scoped. The OpenDesk app service uses the shared `ANTHROPIC_API_KEY`
 from the `Akyonlabs` item in 1Password `agent-vault` with `claude-haiku-5-5` for normal, fast and widget responses.
 Defaults for the chat and email agents of every product (tone, length, handoff, safety; a bot's own guidance outranks them) live in
 `deploy/openship/agent-instructions.txt`, set as the `opendesk` service's `AI_AGENT_INSTRUCTIONS` in OpenShip project `proj_lhIHdT91C4ODHH60`,
 so each product's `support/instructions.txt` keeps only its own scope. Replies follow the language of the visitor's message unless the bot sets a `language` or the workspace AI `reply_language` is `workspace`. The widget `locale` sets only the widget's labels, so product instructions never tie the reply language to the UI language.
-`node scripts/sync-support.mjs <app-repo>` publishes that repo's `support/knowledge.txt`
-and `support/instructions.txt` using its `support/opendesk.json` IDs and ignored
-`OPENDESK_API_KEY`. Add `--test` to exercise `support/questions.json` and review the
-returned answers. Product repos call `.github/workflows/sync-support.yml` from their own `.github/workflows/sync-support.yml` on pushes to `main` that change those files or `support/opendesk.json`, with the same key as an `OPENDESK_API_KEY` Actions secret, and a manual run adds `--test`. Widget signing secrets are separate per product. Keep human handoff
+`op run --env-file=<app-repo>/.env.template -- node scripts/sync-support.mjs <app-repo>` publishes that repo's
+`support/knowledge.txt` and `support/instructions.txt` using its `support/opendesk.json` IDs and the
+`OPENDESK_API_KEY` from the product's `agent-vault` item. Add `--test`
+to exercise `support/questions.json` and review the returned answers. Product repos call `.github/workflows/sync-support.yml` from their own `.github/workflows/sync-support.yml` on pushes to `main` that change those files or `support/opendesk.json`, with the same key as an `OPENDESK_API_KEY` Actions secret, and a manual run adds `--test`. Widget signing secrets are separate per product. Keep human handoff
 available without asking anonymous visitors for email first. The embedded widget omits
 the vendor footer on this branch and keeps each product's own branding. With Show team faces off, or for a private team's conversation, teammates' replies show under the brand without names or avatars, in the widget and in chat follow-up emails. Widget
 `settings.forward_email` sends the full chronological public chat transcript through
