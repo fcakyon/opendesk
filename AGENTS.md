@@ -103,14 +103,14 @@ instance option (`MAILBOX_SYSTEM_SEND`), off on the cloud.
 
 The `fcakyon/opendesk` fork deploys `fatih/openship` through OpenShip on Netcup at
 `https://desk.akyonlabs.com`. `openship.json` selects `compose.openship.yml` because
-OpenShip 0.9.11 imports optional Compose profiles as services. The HTTP proxy routes
+OpenShip imports every service in `docker-compose.yml`, optional profiles included. The HTTP proxy routes
 `/socket` to realtime and preserves the edge's forwarded address list, so the app and
 gateway use one trusted proxy hop. OpenShip owns TLS and Cloudflare DNS.
 Keep the generated runtime secrets, especially `CREDENTIALS_KEY`, in OpenShip and the
 ignored `.env` alongside database backups. The branch CI gates automatic deployments.
 MuviSafe, Fast & Rational and My AI Patient use separate workspaces because AI source
-retrieval is workspace-scoped. The OpenDesk app service uses the shared Anthropic key
-from `../akyonlabs/.env` with `claude-haiku-5-5` for normal, fast and widget responses.
+retrieval is workspace-scoped. The OpenDesk app service uses the shared `ANTHROPIC_API_KEY`
+from the `Akyonlabs` item in 1Password `agent-vault` with `claude-haiku-5-5` for normal, fast and widget responses.
 Defaults for the chat and email agents of every product (tone, length, handoff, safety; a bot's own guidance outranks them) live in
 `deploy/openship/agent-instructions.txt`, set as the `opendesk` service's `AI_AGENT_INSTRUCTIONS` in OpenShip project `proj_lhIHdT91C4ODHH60`,
 so each product's `support/instructions.txt` keeps only its own scope. Replies follow the language of the visitor's message unless the bot sets a `language` or the workspace AI `reply_language` is `workspace`. The widget `locale` sets only the widget's labels, so product instructions never tie the reply language to the UI language.
