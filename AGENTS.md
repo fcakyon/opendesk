@@ -112,7 +112,7 @@ MuviSafe, Fast & Rational and My AI Patient use separate workspaces because AI s
 retrieval is workspace-scoped. The OpenDesk app service uses the shared Anthropic key
 from `../akyonlabs/.env` with `claude-haiku-5-5` for normal, fast and widget responses.
 Defaults for the chat and email agents of every product (tone, length, handoff, safety; a bot's own guidance outranks them) live in
-`deploy/openship/agent-instructions.txt`, set as the `opendesk` service's `AI_AGENT_INSTRUCTIONS` in OpenShip,
+`deploy/openship/agent-instructions.txt`, set as the `opendesk` service's `AI_AGENT_INSTRUCTIONS` in OpenShip project `proj_lhIHdT91C4ODHH60`,
 so each product's `support/instructions.txt` keeps only its own scope. Replies follow the language of the visitor's message unless the bot sets a `language` or the workspace AI `reply_language` is `workspace`. The widget `locale` sets only the widget's labels, so product instructions never tie the reply language to the UI language.
 `node scripts/sync-support.mjs <app-repo>` publishes that repo's `support/knowledge.txt`
 and `support/instructions.txt` using its `support/opendesk.json` IDs and ignored
