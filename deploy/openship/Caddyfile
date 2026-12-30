@@ -18,6 +18,14 @@ Allow: /
 	handle {
 		encode zstd gzip
 		header X-Robots-Tag "noindex, nofollow"
+		header /theme.js {
+			?Cache-Control "public, max-age=3600"
+			match status 200
+		}
+		header /widget/* {
+			?Cache-Control "public, max-age=300"
+			match status 200
+		}
 		reverse_proxy opendesk:8080 {
 			header_up X-Forwarded-For {http.request.header.X-Forwarded-For}
 		}
