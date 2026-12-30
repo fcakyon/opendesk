@@ -363,6 +363,12 @@ action and comes back to it on its own.
 - `box=snoozed` and `box=needs_action` include conversations in Inbox or Sent, excluding Spam and
   Trash, so an outgoing conversation can be followed up before anyone replies. Snooze stays in
   opendesk: the provider's message state, read state and folders do not change.
+- Until it wakes, a snoozed conversation is left out of `box=inbox` (its tabs included) and
+  `box=unread`, and out of their numbers in `GET /v1/collab/counts` (`boxes.inbox`,
+  `boxes.unread`, `accounts`, `addresses`, `categories`) and `MailAccount.unread`, as Gmail's
+  snooze takes mail out of the inbox (GH#728). It stays unread, and `folder_id=`, `box=all`,
+  Search and `folders` still count and list it. When it wakes it is back in both, still unread.
+  With Handling off nothing is snoozed, so it is listed again.
 - **Send and snooze** takes a preset or custom time in the composer. A person may pass the
   future RFC3339 time as `?snooze_until=` on `POST /v1/collab/messages` or
   `POST /v1/collab/drafts/{id}/send`. Only shared accounts with Handling on accept it. The server
@@ -444,6 +450,19 @@ On a shared account with handling on, the work view keeps spam in sight:
 - Needs action and Ready for review say, above the list, how many unread conversations of the
   handling accounts in view are in spam, with a link to them.
 
+### Assigned work
+
+- A conversation is **open work** while Needs action lists it, on an account that tracks handling, or
+  while it is in an inbox and in neither trash nor spam, on any other. `open=true` narrows a list to it.
+- **Assigned to me** opens on Open: `box=assigned&open=true`, the conversations `boxes.assigned` and
+  `assigned` count, so its badge and its list agree (GH#890). **All** (`?show=all` in the URL) lists
+  every conversation assigned to the member, finished ones included; a search there covers them all.
+  Done, archived and snoozed conversations keep their assignees. The API's `box=assigned` alone
+  still lists them all.
+- **Needs action** and **Snoozed** have an *Assigned to* filter beside *Written to*: Anyone, Me,
+  Unassigned or a teammate (`assignee=`), kept in the URL. It shows no conversation the member could
+  not see without it.
+
 ### Replies
 
 A comment can reply to another comment of the same conversation (`reply_to` on
@@ -504,10 +523,15 @@ apart, for each member:
 Drafts are kept at the provider and stored like synced mail: `draft: true`, in the Drafts folder,
 a reply in its conversation, a new message or a forward in a conversation of its own.
 
+Microsoft drafts upload each file under 3 MB directly. Larger files use a Graph upload
+session where Microsoft allows it, within the normal total attachment limit. Microsoft
+[may reject delegated uploads of large files in shared mailboxes](https://learn.microsoft.com/en-us/graph/known-issues).
+A failed upload leaves the previous draft available.
+
 | | Gmail | Microsoft | IMAP |
 | --- | --- | --- | --- |
-| save | `users.drafts.create` with the MIME (and the `threadId` of a reply) | `POST /me/messages` with the MIME | `APPEND` to Drafts with `\Draft \Seen` |
-| save again | `users.drafts.update` (a new message id, the same draft) | `PATCH` subject, body and recipients when no files are involved, else a new draft from the MIME and the old one deleted | `APPEND` the new version, then `\Deleted` and `UID EXPUNGE` (`EXPUNGE` without UIDPLUS) of the old |
+| save | `users.drafts.create` with the MIME (and the `threadId` of a reply) | `POST /me/messages` (or `/users/{address}/messages`) with the MIME body, then upload any attachments | `APPEND` to Drafts with `\Draft \Seen` |
+| save again | `users.drafts.update` (a new message id, the same draft) | `PATCH` subject, body and recipients when no files are involved, else keep the previous draft until the new draft and its attachments are saved | `APPEND` the new version, then `\Deleted` and `UID EXPUNGE` (`EXPUNGE` without UIDPLUS) of the old |
 | discard | `users.drafts.delete` | `DELETE` the message | `\Deleted` and expunge |
 | send | `users.drafts.send` | `POST /messages/{id}/send` (the id stays in Sent Items) | SMTP, `APPEND` to Sent, then the draft expunged |
 
@@ -518,27 +542,64 @@ a reply in its conversation, a new message or a forward in a conversation of its
   label, Graph `isDraft`, IMAP `\Draft`) and open the same way: `draft_id` to save, send or
   discard them, `in_reply_to_id` for the message a reply draft answers. A Gmail draft opendesk did
   not make is found by its Message-ID.
-- A draft saved, sent or discarded elsewhere meanwhile: saving again makes a new draft of what was
-  written; sending or discarding it is `502` or done, and the next sync shows the provider's state.
+- **Drafts** in Mail opens `box=drafts` across the accounts and conversations this member can see.
+  Its badge uses `counts.boxes.drafts`. The row can be pinned, hidden or added to a section or Space.
+  A saved draft on a shared conversation is visible there automatically. The list identifies the
+  last writer, the draft row shows who saved it and when, and `collab.changed` refreshes the list
+  and open conversation. A provider draft can have no known writer.
+- While an agent writes a reply, the web app posts `{active:true}` to
+  `/v1/collab/threads/{id}/typing` at most once every 2.5 seconds and `{active:false}` when the
+  composer closes. Other viewers see the writer in the conversation and its list row for up to
+  five seconds after the last signal (contracts/realtime.md "Live events").
+- A draft's `draft_version` is opaque. Pass it as a query parameter on PUT, DELETE and send.
+  After locking the draft, a mismatched version returns `409 draft_changed` before any provider
+  operation. A missing draft returns `404`. The web composer keeps unsaved edits for copying
+  and pauses saving and sending until the user closes them. Discarding these local edits
+  leaves the saved draft alone.
+- Direct replies and draft sends accept an optional `reply_after` query parameter with the
+  conversation's `last_sent_id` when writing began, or `none` for the first reply. Guarded sends
+  take a conversation lock through provider delivery and storage. A simultaneous guarded send
+  returns `409 reply_busy`. A later opendesk reply returns `409 reply_changed`. After reviewing
+  the new reply, the writer can send a follow-up using the current id. New incoming mail leaves
+  this check unchanged. Clients omitting the parameters keep the original behavior.
 - The web composer saves a draft about two seconds after typing stops and when it closes, and
-  sends the draft when there is one.
+  sends the draft when there is one. A draft that composer saved already holding what it shows (no
+  change and no file added since), or a save under way of exactly what it shows, is not saved
+  again on Send: it is held, or sent with no body, as saved, so a large file is not uploaded to the
+  provider twice.
 - A new reply in the web composer starts with an editable quote of the answered message's text
   and visible headers under the signature. The composer saves and sends the quote as edited.
   A new incoming message while writing leaves the draft's original reply target intact.
 - Undo send: with the workspace's `undo_send_seconds` (contracts/api.md, the window ticket email
-  replies use; 0 turns it off), Send saves the draft and the web app holds it that long before
-  `POST /v1/collab/drafts/{id}/send` with no body, so the draft goes as saved; Undo and Send now
-  meanwhile. The hold is the client's alone: nothing reaches the provider meanwhile, and the API
-  never delays. The composer is read-only while that save runs. Undo leaves it a draft and opens
-  it again where it was written. An AI draft sent from the list waits the same window, and its
-  Undo opens the conversation with the draft. The hold lives outside the composer: closing the conversation keeps the countdown;
-  leaving the page, switching account or workspace, or signing out sends it at once. A save that
-  fails sends straight away, as without a window.
+  replies use; 0 turns it off), Send hands the message to the web app's outbox and the composer
+  closes at once. The outbox saves the draft in the background ("Saving, then sending…", with
+  Undo), then holds it that long before `POST /v1/collab/drafts/{id}/send` with no body, so the
+  draft goes as saved; Undo and Send now meanwhile. With no window it is sent straight away in the
+  background, as the composer would. The hold is the client's alone: nothing reaches the provider
+  meanwhile, and the API never delays. Undo leaves it a draft and opens it again where it was
+  written; Undo while it saves opens it once the save settles. An AI draft sent from the list waits
+  the same window, and its Undo opens the conversation with the draft. The outbox lives outside the
+  composer: closing the conversation keeps it going; leaving the page, switching account or
+  workspace, or signing out sends held mail at once (mail still being saved goes as soon as it is),
+  and leaving while a send is still being saved, or failed and is saved nowhere, asks first. The
+  save and the send go as the account and in the workspace the mail was written in. The background save and the send carry both checks above (`draft_version` and
+  `reply_after`). A stale or missing draft never falls back to a new draft or an immediate send:
+  it stays on screen with Open draft, which opens what was written with the change shown. Send is
+  off while the composer already shows a changed draft or a newer reply. Any other failed save
+  sends plain Send straight away, as without a window; Send and snooze never skips the window. A
+  send that fails stays on screen with Retry and Open draft until it is dealt with. Every try of a
+  send carries one `Idempotency-Key`, renewed only after a refusal (`4xx`), so a send whose answer
+  was lost is answered again on Retry and never goes twice. What was never saved opens again as it
+  was written, files included: a reply in its conversation, anything else in the floating composer.
 - The composer puts the account's signature in as one block, `<div class="od-signature">` around
   `signature_html` exactly as stored: drawn as designed (tables, inline styles, sized images), never
   edited inline, removed whole, and swapped for the new account's when From changes. The stored email
   policy keeps the class, so a saved draft opens with its signature intact; a Gmail draft's own
   `gmail_signature` opens as a block too.
+- A draft written in Gmail keeps Gmail's lines: each line a `<div>` with no space between lines, an
+  empty line `<div><br></div>` (its `<br>` only holds the line open, so it opens as one empty line).
+  Enter in such a line starts another line, and the draft is saved with its lines written the same
+  way, so an edit here moves no line in Gmail. Paragraphs written in OpenDesk stay `<p>`.
 - Mail sent over SMTP never carries a `Bcc` header (Bcc is in the envelope only); the copy in Sent
   and drafts keep it.
 
@@ -571,6 +632,16 @@ a reply in its conversation, a new message or a forward in a conversation of its
 | indigo | `#285bac` / `#ffffff` | `preset22` (`#004e8c`) |
 | violet | `#a479e2` / `#ffffff` | `preset8` (`#8764b8`) |
 | pink | `#f691b3` / `#ffffff` | `preset9` (`#c30052`) |
+
+### Answering one message
+
+- Reply, Reply all and Forward at the foot of a conversation, in its menu and by key (`r`, `a`, `f`) answer
+  its newest message. An earlier message, received or sent, has the same three under it while it is
+  open: `message_id` of `POST /v1/collab/messages` and `/v1/collab/drafts` names it.
+- A reply stays in the conversation. A forward carries that one message, with its files when asked, and
+  starts a conversation of its own.
+- An unsent reply belongs to the message it answers. Answering another message starts afresh; what was
+  written is kept as a draft and comes back when its own message is answered again.
 
 ## Categories
 
@@ -847,7 +918,13 @@ Any AI client, whatever model runs it (local or hosted), may draft replies for a
 - **Routes it may call**: `GET /v1/collab/threads`, `GET /v1/collab/threads/{id}` (messages and the
   team's internal comments), `POST /v1/collab/drafts` (mode `reply` or `reply_all`) and
   `PUT /v1/collab/drafts/{id}` for a draft it saved that nobody has saved since (`403 ai_draft_not_own`
-  otherwise), both with an optional `client_ref`. The key can upload a multipart `file` using
+  otherwise), both with an optional `client_ref`. A reply draft the key saves quotes the message
+  it answers below `body_html` (`include_quote`, default true), in the markup the web composer
+  keeps as its quote: a `blockquote` of class `gmail_quote` with the original's visible headers
+  (never its Bcc) and its text. A body that already holds such a quote is stored as sent, so it is
+  never quoted twice. `PUT` keeps the draft's own quote when the new body leaves it out, or quotes
+  the stored message the draft answers when the draft had none. `include_quote: false` saves the
+  body as sent. A person's draft is always saved as written. The key can upload a multipart `file` using
   `POST /v1/collab/draft-attachments` and use its returned id in `attachment_ids` on either save.
   The files must be unattached uploads from the same API key in the workspace. Draft saves apply
   the usual file and provider size limits. `forward_attachments` remains unavailable to the key.
@@ -866,10 +943,9 @@ Any AI client, whatever model runs it (local or hosted), may draft replies for a
 - **MCP tools** (contracts/agent.md): `list_collab_conversations`, `get_collab_conversation`,
   `upload_collab_attachment`, `draft_collab_reply`, `claim_collab_conversation`, `release_collab_conversation`,
   `add_collab_note` and `list_collab_draft_outcomes`, offered to a key with `collab:draft`.
-  `draft_collab_reply` quotes the text of the named message or the latest incoming message.
-  In a conversation with only outgoing mail it answers the latest sent message. Revising a
-  draft keeps the same original quote, or adds it from the stored reply target for an older
-  draft. `include_quote: false` omits it.
+  `draft_collab_reply` answers the named message or the latest incoming message (in a
+  conversation with only outgoing mail, the latest sent message) and passes `include_quote` to
+  the routes above, so its drafts carry the same quote as a REST client's.
 
 ### Mail organization
 
@@ -877,6 +953,23 @@ Any AI client, whatever model runs it (local or hosted), may draft replies for a
 - `GET /v1/collab/organize/accounts` lists selected accounts still visible to the creator. `GET /v1/collab/accounts/{id}/folders` lists eligible destinations for a selected account.
 - `POST /v1/collab/threads/actions` with this scope accepts `archive` or `move` for a single selected account, with an agent's role or above. A move uses an existing destination in that account. The same transaction applies the Mail UI action, queues provider sync and audits the actor key, account, conversation ids and destination.
 - Eligible destinations are regular folders (or Gmail labels), Inbox and Archive. Moving to a special folder that invokes another action requires a person in Mail.
+
+### Automation notes
+
+`POST /v1/collab/threads/{id}/comments` accepts either `body_html` or `body_markdown`.
+Markdown uses CommonMark with hard line breaks, with raw HTML disabled. Both formats pass
+through the same rich-text sanitizer. A comment must have content and fit the 20,000-byte
+HTML limit after Markdown conversion.
+
+An API key with `collab:notes` may add an internal note on a known conversation in a selected
+`mail_account_ids` account. Only the key creator can grant this scope or add accounts. The creator
+must still be an active agent or above who can see that account. The grant alone allows no listing,
+reading, replying, sharing, drafting, editing, deleting or sending. A note accepts no mentions or
+`reply_to`. Its `automation_by` stores the key's name at posting time and appears on quotes too.
+The response to this key omits the creator's details (`author: null`). A person may delete it
+under the usual rules. The 30 notes per minute per key limit also applies here. The audit action
+`collab.automation_note_added` includes the key and conversation ids and excludes the note text.
+Keys that also have `collab:draft` follow the AI notes rules below.
 
 ### AI notes
 
@@ -955,7 +1048,8 @@ changes a model; what the client does with the feedback is its own business.
   over), sends it or discards it, the AI's last text stays as it was.
 - **The server sets the outcome**, never the client:
   - `sent_unchanged` or `sent_edited`, with the sent message's id: the draft was sent, and the words
-    a person sent (without the signature block and quoted history) are or are not the AI's;
+    a person sent (without the signature block and quoted history, with the "On … wrote:" line right
+    above the quote, wherever the editor put it) are or are not the AI's;
   - `discarded`: a person discarded it;
   - `replaced`: a person sent another reply in the conversation while the draft waited;
   - `abandoned`: a person marked the conversation done while the draft waited. Putting it back in
@@ -1116,7 +1210,10 @@ interface MailThread {
   comment_count: number
   to_address: string | null    // the account's address other than its own the conversation was written to or sent from (an alias), newest first
   category: string | null      // its category key ("Categories"); null when the account's inbox is not split
+  draft: { draft_id: string; drafted_by: string; saved_at: string } | null // latest human or provider draft
+  last_sent_id: string | null   // latest message sent through opendesk, for reply_after
   ai_draft: {                  // the AI draft waiting for a person ("AI drafts", Ready for review); null otherwise
+    draft_version: string
     draft_id: string           //   the id the /v1/collab/drafts routes take: a list row sends, edits or discards it in place
     drafted_by: string         //   the AI client's name ("AI draft by <name>")
     snippet: string            //   its first lines
@@ -1146,6 +1243,8 @@ interface MailMessage {
   folder_ids: string[]
   attachments: MailAttachment[]
   sent_by: UserRef | null      // the teammate who sent it from opendesk (for a draft, who saved it)
+  draft_version?: string       // drafts only, changes with each save
+  draft_saved_at?: string      // when opendesk stored this revision
   draft_id: string | null      // drafts: the id the /v1/collab/drafts routes take (the message's id)
   drafted_by_ai: string | null // drafts an AI key saved and no person has saved since: the key's name ("AI drafts")
   ai_draft: AIDraftRef | null  // the AI draft it is, or was sent from, even once a person took it over ("AI draft outcomes")
@@ -1196,10 +1295,11 @@ interface MailComment {
   body_html: string            // sanitized like a note
   mentions: string[]           // user ids
   reply_to: string | null      // the comment of this conversation it replies to ("Replies")
-  parent: { author: UserRef | null; excerpt: string; ai_note_by: string | null } | null  // that comment's author and first line, with reply_to (ai_note_by: it is an AI note)
+  parent: { author: UserRef | null; excerpt: string; ai_note_by: string | null; automation_by?: string } | null  // that comment's author and first line, with reply_to (ai_note_by: it is an AI note)
   parent_deleted: boolean      // it replied to a comment since deleted
   created_at: string
   updated_at: string
+  automation_by?: string       // the automation key’s name when it posted the note
   ai_note_by: string | null    // an AI note: the key's name when it added it ("AI notes")
 }
 
@@ -1239,7 +1339,8 @@ interface SidebarPrefs {
   hidden: string[]             // "section:<id>", "box:<box>", "account:<id>", "folder:<id>", "folder:<inbox|starred|...>", "view:<id>", "team:<id>", "ticket_folder:<id>",
                                // "mailbox:<id>:<folder>" for a folder of a ticket inbox shown as a section of its own,
                                // and in Pages "pages:<workspace|teamspaces|private|today|templates|trash>", "wiki_page:<id>", "wiki_space:<team id>" (contracts/wiki.md "In the main sidebar"),
-                               // and in Workspace "page:<contacts|knowledge|wiki|reports>"
+                               // and in More (section id "workspace") "page:<contacts|knowledge|wiki|reports>";
+                               // a sidebar never saved starts with "page:wiki" while Pages is on ("Pages and the wiki")
   pinned: { kind: "box" | "folder" | "account" | "view" | "team" | "ticket_folder" | "view_section"; id: string }[]  // shown under Favorites, in order, at most 30
   expanded_accounts: string[]  // account ids whose folders show in the sidebar; folded by default (the mail page has every folder)
   mark_read_on_open: boolean   // default true
@@ -1252,7 +1353,7 @@ interface SidebarPrefs {
   names: Record<string, string>  // the member's own labels: "section:<id>" for a built-in section, a row key as in `hidden`; default {}
   icons: Record<string, string>  // the member's own emoji, keyed like `names`; default {}
   show_waiting_chats: boolean  // default false: the red row on top of Inbox while visitors wait in live chat with nobody on it ("Waiting chats")
-  ticket_details: { folded: string[] } | null  // the folded sections of a ticket's details column ("Ticket details"); null until first saved
+  ticket_details: { folded: string[], order: string[], hidden: string[] } | null  // a ticket's details column as the member arranges it ("Ticket details"); null until first saved
   mail_list: "beside" | "hidden"  // default "beside": Mail's list while a conversation is open on a wide screen ("People")
 }
 
@@ -1359,7 +1460,17 @@ it is shown by choice: `show_waiting_chats`, off by default, so a member who nev
 saved before it included) doesn't see it. The web app lists it as a hidden row of Inbox: edit mode shows it
 dimmed with its eye, and Customize sidebar has its switch. Its row key stays `row:waiting_chats` in `names`,
 `icons` and `row_order`; in `hidden` it is not used. A client that leaves `show_waiting_chats` out keeps the
-saved value. The ticket lists' own notice of waiting visitors is not this row and stays.
+saved value. Hiding this row leaves the ticket lists' own notice alone. Both follow the workspace's
+`settings.chat_waiting_alerts` (contracts/api.md "Assignment").
+
+**Pages and the wiki.** Pages is the sidebar's one home for pages. The wiki's home (`page:wiki`, the
+Wiki row under More) is a row a member adds: while the workspace has Pages on, `GET /v1/collab/sidebar`
+for a member who never saved their sidebar answers `hidden: ["page:wiki"]`, and Reset in the web app's edit
+mode hides it again. With Pages off, the wiki is the home for pages and its row starts shown. A
+saved sidebar keeps the row as it was, so members who arranged theirs see it as before. The member shows
+it from Customize sidebar, edit mode or the row's place in a section of their own; a Space (and the
+workspace's starter Space, contracts/spaces.md) can hold it too (`{kind: "page", id: "wiki"}`). Pages'
+home links to the wiki, and `/wiki` and every wiki route stay where they are.
 
 **Ticket details.** The details column of an open ticket folds section by section, for the member on
 every browser and device: `ticket_details.folded` lists the folded sections, `properties`, `fields`,
@@ -1374,6 +1485,21 @@ kept before folds were the member's (`od-ticket-panels-closed`, Ollie's `od-olli
 save makes them the member's. A client that leaves `ticket_details` out (or sends `null`) keeps the saved
 value. The snooze line has no title and does not fold. Whether the properties sit in the bar above the
 conversation stays per browser (Settings → Profile → Appearance).
+
+The member also orders and hides the sections, from Arrange sections at the foot of the column: a
+section drags to its place (Alt+ArrowUp/Down on its grip moves it one place), an eye hides it and shows
+it again, and Reset to default brings back the usual order with every section shown, keeping the folds.
+`ticket_details.order` lists the sections in the member's order by the same ids (and `snooze`); a
+section it does not name (a panel connected since) comes right after the one it follows by default.
+A saved id the column does not show now (a panel switched off) keeps its place when the member moves
+the others, and the Arrange sections button says how many sections are hidden.
+The usual order is the properties, fields, Ollie, Linked, Wiki, side conversations, SLA, snooze,
+satisfaction, the contact, the panels and the details; with the properties in the bar, the contact and
+the panels come first, and `properties` is the required skills that stay in the column. One order
+serves both. `ticket_details.hidden` lists the hidden sections; `properties`, `customer` and `snooze`
+are needed to work a ticket, so they fold and move but never hide, and are dropped from it. Each list
+holds at most 100 ids of 1..100 characters. A client that sends `ticket_details` without `order` or
+`hidden` keeps the saved one.
 
 **View sections in Favorites.** A `view_section` favorite names a view section (contracts/api.md,
 `/v1/views` `section`) by its name in lower case with spaces collapsed, as the sidebar matches views to
@@ -1390,13 +1516,13 @@ unless `unified_inbox` is off, `box:inbox` is hidden or it is pinned already, an
 in `auto_pins` either way: unpinned later, it stays unpinned. Without Collab it neither counts
 accounts nor pins or records anything.
 
-`badges` keys are a row (`box:inbox` for All inboxes, `box:shared`, `box:assigned`, `box:mentions`, `account:<id>`,
+`badges` keys are a row (`box:inbox` for All inboxes, `box:shared`, `box:assigned`, `box:mentions`, `box:drafts`, `account:<id>`,
 `folder:<id>`, `ticket_folder:<id>`, `view:<id>`, `team:<id>`) or a section's default (`section:mail`,
 `section:inbox`, `section:teams`, `section:views`, `section:favorites`). A row without its own value
 follows its section's, and without either shows what it always has: unread conversations for mail rows,
 the ticket count for ticket rows. For mail rows `unread` is unread conversations, `total` every
 conversation in that inbox or folder (All inboxes: the sum of the shown accounts' inbox totals; Shared
-with me, Assigned to me and Mentions: their counts), `none` no number. For ticket rows (inbox folders, teams, views)
+with me, Assigned to me, Drafts and Mentions: their counts), `none` no number. For ticket rows (inbox folders, teams, views)
 `count` is the usual number (a team's unassigned tickets), `awaiting`, `urgent` and `overdue` the row's
 `stats` from `GET /v1/tickets/counts` (contracts/api.md), `open` a team's open count (team rows only), and
 `none` hides it. A row reads a value it has no number for (`total` on a team, `open` on a view, `awaiting`
@@ -1480,6 +1606,47 @@ too (**Mail layout**), and a client that leaves it out keeps the saved value.
 The list is back once the conversation closes, and `j` / `k` still move through it while hidden.
 Narrower screens always open a conversation in place of the list.
 
+## Recipient suggestions
+
+To, Cc and Bcc suggest, as Gmail and Outlook do, the people the caller's accounts have written to,
+whether or not they are contacts. `GET /v1/collab/recipients?q=&limit=` lists the people on the
+conversations in Sent the caller sees ("Who sees what") whose address, a word of it before the `@` or
+its domain starts with `q`, or who have a word of their name starting with `q`:
+
+```ts
+interface MailRecipient {
+  email: string                // lower case
+  name: string                 // the newest name it has on those conversations ("" none)
+  conversations: number        // the sent conversations it is on, among those read
+  last_at: string              // the newest of them
+}
+```
+
+- Newest first, then the most conversations; `limit` 1..20, 8 by default. `q` shorter than 2
+  characters answers none.
+- Reads the newest 2,000 conversations in Sent the caller sees, trash and spam left out, and only
+  what opendesk has synced ("Sync", "History"): mail sent from opendesk and from the provider's own
+  app alike. Nothing is read at the provider. A private account suggests to its owner alone.
+- Leaves out each account's own addresses (its address and "Addresses") on its own conversations,
+  and automated ones (`noreply`, `no-reply`, `donotreply`, `do-not-reply`, `mailer-daemon`,
+  `postmaster`). Another account's address on a conversation is a person to write to.
+- The web composer lists the conversation's people first, then these, then the workspace's
+  contacts, each address once.
+- In the web composer an address turns back into text to be fixed in its place. Send always takes the
+  address as fixed, and while To, Cc or Bcc holds text that is not an address it says so and sends nothing.
+- **Removing one** (a misspelled address once sent, for example): `PUT /v1/collab/recipients/hidden/{email}`
+  leaves it out of the caller's own suggestions, for every account they see; `DELETE` suggests it again.
+  Both answer `204`, hiding one already hidden too. Nobody else's suggestions change, nor the mail or
+  anything at the provider, and sending to it again does not bring it back. At most 1,000 per member
+  (`422 validation_failed` past that). In the web composer each suggestion from Sent has a remove
+  button (shown on hover and on the active row; Shift+Delete on the active row), with Undo.
+
+The web composer's addresses are chips. A chip turns back into text in its place to fix it: click it,
+or Enter or F2 on it (the arrow keys move between the chips and the field), or Backspace in the empty
+field for the last one. Enter, Tab, `,`, `;` or leaving it puts the fixed address in its place (an
+emptied one is removed); Escape puts the original back; an invalid one stays open with the error.
+Delete or Backspace on a chip, or its `×`, removes it.
+
 ## Endpoints
 
 Every route needs a user session (`auth.KindUser`) and membership. "see": the caller sees the
@@ -1513,10 +1680,12 @@ account or conversation; "act": sees it and is agent or above; "manage": "Who se
 | POST | `/v1/collab/accounts/{id}/folders` | act | `{name: 1..100, parent_id?, kind?: "folder" \| "label", color?: tone}` → `MailFolder`, created at the provider first (`502 provider_error` with detail). Gmail makes labels either way; Microsoft makes a folder, or with `kind: "label"` an Outlook category (no `parent_id`); IMAP only folders (`422 labels_unsupported` for a label). `color` only for labels ("Labels and colours") |
 | PATCH | `/v1/collab/folders/{id}` | act | `{name?, color?: tone}`, at least one → `MailFolder`; at the provider first, then stored. `422` for a special folder; `color` only on a Gmail label or an Outlook category (`422 validation_error` otherwise); an Outlook category cannot be renamed (`422 rename_unsupported`) |
 | DELETE | `/v1/collab/folders/{id}` | act | → 204; its conversations stay in their other folders; `422` for a special folder |
-| GET | `/v1/collab/threads` | member | `?box=&account_id=&folder_id=&q=&to=&with=&category=&limit=(1..100, 50)&cursor=` → `Page<MailThread>`, newest first. `category`: one tab of the inbox ("Categories"), with `box=inbox` only (`422` otherwise). `to`: only conversations with that address on a message (From, To, Cc or where it was delivered), case-insensitive: one alias's mail. `box`: `inbox` (default), `unread`, `starred`, `sent`, `drafts`, `archive`, `trash`, `spam`, `all`, `shared`, `assigned`, `mentions` (the conversations the caller follows, newest activity first: "Mentions"), `needs_action`, `snoozed` ("Snooze"), `ai_review` (conversations in an inbox or Sent, as for `needs_action`, whose draft an AI client saved and no person has saved, sent or discarded since: "Ready for review", "AI queue"). Without `account_id` it spans every account the caller sees (for `shared`, `assigned`, `mentions` and `needs_action`, every conversation they see). `folder_id` replaces `box`. `unread`, `all` and `mentions` leave out trash and spam, `starred` leaves out trash, and `shared`, `assigned`, and `needs_action` count conversations still in an inbox. `archive` is the Archive folder, and for Gmail, which archives by removing `INBOX`, what is in none of inbox, trash, spam and drafts. `q` matches each message's subject, sender and text and the conversation's subject and participants ("Search"). `with`: only conversations with that person on a message, like `to`; without `account_id` it spans every conversation the caller sees, those shared with them on their own included ("People") |
-| GET | `/v1/collab/counts` | member | `{boxes: {inbox, unread, shared, assigned, mentions, drafts, needs_action, snoozed, ai_review, spam}: number, accounts: Record<id, number>, folders: Record<id, number>, assigned: Record<account id, number>, addresses: Record<id, Record<address, number>>, categories: Record<account id, Record<key, number>>, ai_review: Record<account id, number>, spam: Record<account id, number>}`: unread conversations; `shared` and `assigned` count those still in an inbox, `needs_action`, `snoozed` and `ai_review` those in an inbox or Sent, `mentions` every conversation the box lists, `drafts` every draft conversation, `spam` the unread ones in spam ("Spam beside Needs action"); `ai_review` and `spam` (`boxes.ai_review` and `boxes.spam` by account) list only accounts with some (missing = 0); `folders` lists only folders with unread conversations, and `assigned` (`boxes.assigned` by account) only accounts with some (missing = 0); `addresses`, for each account with addresses besides its own, the unread conversations in its inbox with each of its addresses (its own included, lower case) on a message, matched like `to=` (missing = 0); `categories`, for each split account, the unread conversations in its inbox by category key, `primary` included (missing = 0) |
+| GET | `/v1/collab/threads` | member | `?box=&account_id=&team_id=&folder_id=&q=&to=&with=&assignee=&open=&category=&limit=(1..100, 50)&cursor=` → `Page<MailThread>`, newest first. `team_id` limits the result to visible accounts explicitly shared with that team. `mine` includes each such account shared with any of the caller's teams once. `category`: one tab of the inbox ("Categories"), with `box=inbox` only (`422` otherwise). `to`: only conversations with that address on a message (From, To, Cc or where it was delivered), case-insensitive: one alias's mail. `box`: `inbox` (default), `unread`, `starred`, `sent`, `drafts`, `archive`, `trash`, `spam`, `all`, `shared`, `assigned`, `mentions` (the conversations the caller follows, newest activity first: "Mentions"), `needs_action`, `snoozed` ("Snooze"), `ai_review` (conversations in an inbox or Sent, as for `needs_action`, whose draft an AI client saved and no person has saved, sent or discarded since: "Ready for review", "AI queue"). Without `account_id` it spans every account the caller sees (for `shared`, `assigned`, `mentions` and `needs_action`, every conversation they see). `folder_id` replaces `box`. `inbox` and `unread` leave out snoozed conversations until they wake ("Snooze"). `unread`, `all` and `mentions` leave out trash and spam, `starred` leaves out trash, and `shared` and `assigned` list conversations wherever they are but in trash and spam. `assignee`: `me`, `none` or a user id, only conversations assigned to them, or to nobody; `open=true`: only open work, in any box ("Assigned work"). `archive` is the Archive folder, and for Gmail, which archives by removing `INBOX`, what is in none of inbox, trash, spam and drafts. `q` matches each message's subject, sender and text and the conversation's subject and participants ("Search"). `with`: only conversations with that person on a message, like `to`; without `account_id` it spans every conversation the caller sees, those shared with them on their own included ("People") |
+| GET | `/v1/collab/counts` | member | `{boxes: {inbox, unread, shared, assigned, mentions, drafts, needs_action, snoozed, ai_review, spam}: number, accounts: Record<id, number>, folders: Record<id, number>, assigned: Record<account id, number>, addresses: Record<id, Record<address, number>>, categories: Record<account id, Record<key, number>>, ai_review: Record<account id, number>, spam: Record<account id, number>}`: unread conversations; `inbox`, `unread`, `accounts`, `addresses` and `categories` leave out snoozed ones, as their lists do ("Snooze"); `shared` counts those still in an inbox, `assigned` the open ones ("Assigned work"), `needs_action`, `snoozed` and `ai_review` those in an inbox or Sent, `mentions` every conversation the box lists, `drafts` every draft conversation, `spam` the unread ones in spam ("Spam beside Needs action"); `ai_review` and `spam` (`boxes.ai_review` and `boxes.spam` by account) list only accounts with some (missing = 0); `folders` lists only folders with unread conversations, and `assigned` (`boxes.assigned` by account) only accounts with some (missing = 0); `addresses`, for each account with addresses besides its own, the unread conversations in its inbox with each of its addresses (its own included, lower case) on a message, matched like `to=` (missing = 0); `categories`, for each split account, the unread conversations in its inbox by category key, `primary` included (missing = 0) |
 | GET | `/v1/collab/threads/{id}` | see | `MailThreadDetail` |
 | GET | `/v1/collab/person` | member | `?email=&exclude=&limit=` → `MailPerson` ("People"); `422 validation_failed` for an address that is not one |
+| GET | `/v1/collab/recipients` | member | `?q=&limit=` → `{data: MailRecipient[]}` ("Recipient suggestions") |
+| PUT, DELETE | `/v1/collab/recipients/hidden/{email}` | member | → `204`: leave the address out of the caller's own suggestions, or suggest it again ("Recipient suggestions"); `422 validation_failed` for an address that is not one, or past 1,000 hidden |
 | POST | `/v1/collab/threads/actions` | act | `{thread_ids: string[1..100], action, folder_id?, category?, until?}` → `{threads: MailThread[]}`. `done`, `needs_action` and `snooze` are available only for a shared account with handling enabled and do not create a provider job; `snooze` needs `until` in the future ("Snooze"). Threads the caller cannot act on are `404` (all or nothing). `categorize` needs a `category` every one of their accounts has (`422 validation_failed`) |
 | GET | `/v1/collab/categories` | member | `MailCategorySettings` ("Categories") |
 | PUT | `/v1/collab/categories/workspace` | admin | `{enabled, categories?, locked?}` → `MailCategorySettings`. Categories: 2..10, `primary` first, keys and names once each (`422 validation_failed`); names through `internal/displayname`. Each account sorts again only what the change can affect ("What a change sorts again") |
@@ -1531,14 +1700,15 @@ account or conversation; "act": sees it and is agent or above; "manage": "Who se
 | DELETE | `/v1/collab/accounts/{id}/category-rules/{rule_id}` | manage | → 204 |
 | PUT | `/v1/collab/threads/{id}/shares` | act | `{shares: Audience}` → `MailThreadDetail`. Empty unshares. Audit `collab.thread_shared` (ids only) |
 | PUT | `/v1/collab/threads/{id}/assignees` | act | `{user_ids: string[0..20]}` → `MailThreadDetail`; each must be a member (agent+); assigning lets them see it. Each new assignee gets a `collab_assigned` notification |
-| POST | `/v1/collab/threads/{id}/comments` | act | `{body_html: 1..20000, mentions?: string[], reply_to?: string}` → `MailComment`; each mentioned member who can see it gets a `collab_mention` notification; a mention of someone who cannot see it shares the conversation with them. `reply_to`: a comment of the same conversation it replies to (`422 validation_failed` otherwise), whose author is notified and follows it ("Replies"). The people it mentions or answers follow it ("Mentions") |
+| POST | `/v1/collab/threads/{id}/typing` | act | `{active: boolean}` → 204. Up to 60 calls a minute per writer. |
+| POST | `/v1/collab/threads/{id}/comments` | act or a note grant | `{body_html?: string, body_markdown?: string, mentions?: string[], reply_to?: string}` with one body ("Automation notes") → `MailComment`; each mentioned member who can see it gets a `collab_mention` notification; a mention of someone who cannot see it shares the conversation with them. `reply_to`: a comment of the same conversation it replies to (`422 validation_failed` otherwise), whose author is notified and follows it ("Replies"). The people it mentions or answers follow it ("Mentions") |
 | PUT | `/v1/collab/threads/{id}/follow` | see | → 204: the caller follows it, in their Mentions ("Mentions"); following already moves it to the top |
 | DELETE | `/v1/collab/threads/{id}/follow` | see | → 204: out of the caller's Mentions; nothing else changes. Not following is fine |
 | PATCH | `/v1/collab/comments/{id}` | its author | `{body_html}` → `MailComment`; people newly mentioned are notified and follow it |
 | DELETE | `/v1/collab/comments/{id}` | its author, or an admin | → 204 |
 | POST | `/v1/collab/messages` | act on the account | Send: `{account_id, mode: "new" \| "reply" \| "reply_all" \| "forward", message_id? (the `MailMessage.id` replied to or forwarded; required unless new), to: string[], cc?: string[], bcc?: string[], subject, body_html, attachment_ids?: string[] (POST /v1/attachments uploads of the caller), forward_attachments?: boolean, from_email?}` → `MailMessage`. `from_email` is the address it goes out from and must be one of the account's addresses that can send (`422 validation_failed`); left out, a reply or forward goes from the address the original was written to, new mail from the default ("Addresses"). At most 100 recipients, 25 MB of files. Sent through the provider within the request (`502 send_failed` with the provider's reason, nothing stored); then stored in the conversation (a reply stays in its conversation) and in Sent. The server sends `body_html` as written: the composer adds the signature and, for a forward, the original. Someone who sees only one conversation (shared or assigned) may reply to it or forward it; new mail needs sight of the account. At most 60 a minute per person (`429 rate_limited`) |
-| POST | `/v1/collab/drafts` | act on the account | Save a new draft ("Drafts"): the body of `POST /v1/collab/messages`, recipients optional → `MailMessage` (`draft: true`, `draft_id`). Saved at the provider first (`502 provider_error` with detail, nothing stored). At most 120 saves a minute per person (`429 rate_limited`) |
-| PUT | `/v1/collab/drafts/{id}` | act on its conversation | Save again: `{to, cc?, bcc?, subject, body_html, attachment_ids?, keep_attachments?: string[], from_email?}` (left out keeps the draft's From when it can still send) → `MailMessage`, the same id. `keep_attachments`: the draft's own files to keep (`MailAttachment.id`s); left out keeps every file that is not an inline image, and inline images stay while `body_html` shows them. `404` for a message that is not a draft. Counts toward the 120 a minute. Saves, sends and discards of one draft run one at a time (on every server), each checking the draft as it is once its turn comes; one that waits too long for its turn is `409 draft_busy` |
+| POST | `/v1/collab/drafts` | act on the account | Save a new draft ("Drafts"): the body of `POST /v1/collab/messages`, recipients optional, with `include_quote?` for AI keys ("AI drafts") → `MailMessage` (`draft: true`, `draft_id`). Saved at the provider first (`502 provider_error` with detail, nothing stored). At most 120 saves a minute per person (`429 rate_limited`) |
+| PUT | `/v1/collab/drafts/{id}` | act on its conversation | Save again: `{to, cc?, bcc?, subject, body_html, attachment_ids?, keep_attachments?: string[], from_email?, include_quote?}` (`include_quote`: AI keys, "AI drafts") (left out keeps the draft's From when it can still send) → `MailMessage`, the same id. `keep_attachments`: the draft's own files to keep (`MailAttachment.id`s); left out keeps every file that is not an inline image, and inline images stay while `body_html` shows them. `404` for a message that is not a draft. Counts toward the 120 a minute. Saves, sends and discards of one draft run one at a time (on every server), each checking the draft as it is once its turn comes; one that waits too long for its turn is `409 draft_busy` |
 | DELETE | `/v1/collab/drafts/{id}` | act on its conversation | Discard → 204: deleted at the provider, then here (a new-mail draft's conversation with it) |
 | POST | `/v1/collab/drafts/{id}/send` | act on its conversation | Send it; the body (as for `PUT`) is optional: when given the draft is saved with it first, else it goes as saved (composed again from what was saved when its From name names the sender, so it goes out with the sender's name). Needs a recipient. → `MailMessage`, the sent message, stored like `POST /v1/collab/messages` does (in the draft's conversation and in Sent) with the draft removed. `502 send_failed`; counts toward the 60 sends a minute |
 | GET | `/v1/collab/follow-up-settings` | agent | the caller's follow-up texts `{configured, first_html, second_html, second_after_hours, skip_weekends}` (defaults when never saved) ("Follow-ups") |
@@ -1548,7 +1718,7 @@ account or conversation; "act": sees it and is agent or above; "manage": "Who se
 | GET | `/v1/collab/messages/{id}/details` | see | `MessageDetails` ("Message details"), read from the message's source (stored, else the provider: `502 provider_error`) |
 | GET | `/v1/collab/attachments/{message_id}/{index}` | signed (`exp`, `sig`) | the file, `Content-Disposition: attachment` unless an image; `?inline=1` for images. `404` when the signature is wrong or expired |
 | GET | `/v1/collab/sidebar` | member | `SidebarPrefs` (defaults when never saved); with or without Collab; with Collab, pins All inboxes once at a second account ("All inboxes in Favorites") |
-| PUT | `/v1/collab/sidebar` | member | `SidebarPrefs` → `SidebarPrefs`; with or without Collab; at most 16 KB besides `sections`, which hold at most 32 KB; unknown ids are kept (an id of something gone is ignored by the app). `badges`: at most 300, keys of at most 100 characters with the prefixes above, values `unread`, `total`, `count`, `awaiting`, `urgent`, `overdue`, `open` or `none`; `mail_tabs`: at most 30, each a box above or `folder:<uuid>`, once. `sections`: the limits above, item ids as SpaceItem's, each `icon` one emoji. `row_order`: keys the built-in section ids, at most 300 rows each, each 1..100 characters once, at most 16 KB. `names` and `icons`: at most 300 each, keys 1..100 characters, names checked like a name people choose (1..64 characters, `422 invalid_name`), icons one emoji, at most 48 KB together. `ticket_details.folded`: at most 100, each 1..100 characters. Leaving out `badges`, `mail_tabs`, `auto_pins`, `sections`, `row_order`, `names`, `icons`, `show_waiting_chats` or `ticket_details` (or sending it `null`) keeps the saved value; `422` otherwise |
+| PUT | `/v1/collab/sidebar` | member | `SidebarPrefs` → `SidebarPrefs`; with or without Collab; at most 16 KB besides `sections`, which hold at most 32 KB; unknown ids are kept (an id of something gone is ignored by the app). `badges`: at most 300, keys of at most 100 characters with the prefixes above, values `unread`, `total`, `count`, `awaiting`, `urgent`, `overdue`, `open` or `none`; `mail_tabs`: at most 30, each a box above or `folder:<uuid>`, once. `sections`: the limits above, item ids as SpaceItem's, each `icon` one emoji. `row_order`: keys the built-in section ids, at most 300 rows each, each 1..100 characters once, at most 16 KB. `names` and `icons`: at most 300 each, keys 1..100 characters, names checked like a name people choose (1..64 characters, `422 invalid_name`), icons one emoji, at most 48 KB together. `ticket_details.folded`, `order` and `hidden`: at most 100 each, each 1..100 characters; `hidden` drops `properties`, `customer` and `snooze`. Leaving out `badges`, `mail_tabs`, `auto_pins`, `sections`, `row_order`, `names`, `icons`, `show_waiting_chats` or `ticket_details` (or sending it `null`) keeps the saved value; `422` otherwise |
 
 Errors: `403 feature_disabled` (with product and reason), `404 not_found`, `422 labels_unsupported`, `422 connection_failed`,
 `409 account_conflict`, `502 provider_error`, `502 send_failed`, `422 provider_not_configured`,
@@ -1696,8 +1866,8 @@ Both are stored as written and filled for the member writing (`internal/collab/p
 Reading: `MailThread.to_address` names the alias a conversation was written to or sent from (a small
 chip in the list and the conversation), and `GET /v1/collab/threads?to=` shows one address's mail
 (the mail page offers it for an account with more than one address, with each address's unread count from
-`GET /v1/collab/counts`). In the sidebar such an account shows how many addresses it has besides its own
-beside its name (a blue `+N`).
+`GET /v1/collab/counts`). In the sidebar an `@` beside the account name shows the number and list of extra
+addresses on hover. The number beside the icon follows the chosen sidebar badge.
 
 ## Answering tickets
 
@@ -1822,6 +1992,8 @@ in-app and push like other notifications, emailed by the member's notification p
   (`migrations/000636_collab.up.sql`), `collab_identities` (`migrations/000654_collab_identities.up.sql`,
   with `collab_threads.addresses`: every address on its messages, lower case, newest first, at most 100,
   and `collab_messages.delivered_to`). Everything is the workspace's and is deleted with it.
+- `collab_hidden_recipients` (`migrations/000817_collab_hidden_recipients.up.sql`): the addresses each
+  member removed from their own recipient suggestions, lower case; deleted with the workspace or the user.
 - `collab_history` (one row per account: the latest history import, its scope, place and counts;
   `migrations/000662_collab_history.up.sql`, with `collab_messages.size`, the generated
   `collab_messages.search`, `collab_accounts.stored_bytes` and `subscriptions.collab_storage_override`).

@@ -45,13 +45,16 @@
     "firstResponse": {
       "on_track": "Erste Antwort fällig",
       "due_soon": "Erste Antwort bald fällig",
-      "breached": "Erste Antwort überfällig"
+      "breached": "Erste Antwort überfällig",
+      "paused": "Erste Antwort pausiert, solange auf den Kunden gewartet wird"
     },
     "resolution": {
       "on_track": "Lösung fällig",
       "due_soon": "Lösung bald fällig",
-      "breached": "Lösung überfällig"
-    }
+      "breached": "Lösung überfällig",
+      "paused": "Lösung pausiert, solange auf den Kunden gewartet wird"
+    },
+    "paused": "Pausiert"
   },
   "reports": {
     "created": "Erstellt",
@@ -90,6 +93,7 @@
     "remove": "{{name}} entfernen",
     "editAddress": "{{name}} bearbeiten",
     "addAddress": "{{address}} hinzufügen",
+    "contactSuggestions": "Vorgeschlagene Kontakte",
     "openFile": "{{name}} öffnen"
   }
 }

@@ -1,11 +1,23 @@
 import { describe, expect, it } from "vitest";
 import type { MailCounts, MailFolder, MailThread } from "../api/types";
-import { countsAfter, leavesList } from "./actions";
+import { countsAfter, leavesList, listPlace } from "./actions";
 
 const folder = (id: string, role: MailFolder["role"], account = "a1") => ({ id, account_id: account, role }) as MailFolder;
 const folders = [folder("in1", "inbox"), folder("tr1", "trash"), folder("sp1", "spam"), folder("ar1", "archive"), folder("lb1", null), folder("in2", "inbox", "a2")];
 const thread = (over: Partial<MailThread>) => ({ id: "t1", account_id: "a1", unread: true, shared: false, folder_ids: ["in1"], ...over }) as MailThread;
 const counts = (): MailCounts => ({ boxes: { inbox: 3, unread: 4, shared: 1, assigned: 0, drafts: 0, needs_action: 0 }, assigned: {}, accounts: { a1: 2, a2: 1 }, folders: { in1: 2, in2: 1, lb1: 1 } });
+
+describe("leavesList", () => {
+  it("takes finished work out of Assigned to me while it lists open work, and keeps it under All (GH#890)", () => {
+    const open = listPlace({ box: "assigned", open: true }, folders);
+    const all = listPlace({ box: "assigned" }, folders);
+    for (const action of ["done", "snooze", "archive"] as const) {
+      expect(leavesList(action, open)).toBe(true);
+      expect(leavesList(action, all)).toBe(false);
+    }
+    expect(leavesList("read", open)).toBe(false);
+  });
+});
 
 describe("countsAfter", () => {
   it("takes a conversation read on opening out of every number it was in", () => {
@@ -45,6 +57,28 @@ describe("countsAfter", () => {
     expect(done.boxes.needs_action).toBe(0);
   });
 
+  it("takes a snoozed conversation out of Inbox and Unread until it wakes, still unread (GH#728)", () => {
+    const until = "2027-02-24T15:00:00Z";
+    const handling = new Set(["a1"]);
+    const snoozed = countsAfter({ ...counts(), boxes: { ...counts().boxes, snoozed: 0 } }, [thread({})], "snooze", folders, undefined, {}, undefined, until, handling);
+    expect(snoozed.boxes).toMatchObject({ inbox: 2, unread: 3, snoozed: 1 });
+    expect(snoozed.accounts.a1).toBe(1);
+    expect(snoozed.folders.in1).toBe(2);
+    const done = countsAfter(snoozed, [thread({ snoozed_until: until })], "done", folders, undefined, {}, undefined, undefined, handling);
+    expect(done.boxes).toMatchObject({ inbox: 3, unread: 4, snoozed: 0 });
+  });
+
+  it("counts a conversation with a snooze time in Inbox and Unread when its account has Handling off, as the server does", () => {
+    const until = "2027-02-24T15:00:00Z";
+    const read = countsAfter({ ...counts(), boxes: { ...counts().boxes, snoozed: 0 } }, [thread({ snoozed_until: until })], "read", folders);
+    expect(read.boxes).toMatchObject({ inbox: 2, unread: 3, snoozed: 0 });
+    expect(read.accounts.a1).toBe(1);
+    const handlingElsewhere = countsAfter(counts(), [thread({ snoozed_until: until })], "read", folders, undefined, {}, undefined, undefined, new Set(["a2"]));
+    expect(handlingElsewhere.boxes).toMatchObject({ inbox: 2, unread: 3 });
+    const handlingHere = countsAfter(counts(), [thread({ snoozed_until: until })], "read", folders, undefined, {}, undefined, undefined, new Set(["a1"]));
+    expect(handlingHere.boxes).toMatchObject({ inbox: 3, unread: 4 });
+  });
+
   it("does not go below zero", () => {
     const out = countsAfter({ boxes: { inbox: 0, unread: 0, shared: 0, assigned: 0, drafts: 0, needs_action: 0 }, assigned: {}, accounts: {}, folders: {} }, [thread({})], "read", folders);
     expect(out.boxes.inbox).toBe(0);
@@ -70,6 +104,17 @@ describe("countsAfter by address", () => {
 
   it("leaves addresses alone without the counts by address", () => {
     expect(countsAfter(counts(), [withPeople({})], "read", folders, undefined, own).addresses).toBeUndefined();
+  });
+});
+
+describe("snooze", () => {
+  const place = (box: string | null, folderRole: MailFolder["role"] = null) => ({ box, folderId: box ? null : "in1", folderRole });
+  it("leaves Needs action, Inbox and Unread, but not a folder (GH#728)", () => {
+    expect(leavesList("snooze", place("needs_action"))).toBe(true);
+    expect(leavesList("snooze", place("inbox"))).toBe(true);
+    expect(leavesList("snooze", place("unread"))).toBe(true);
+    expect(leavesList("snooze", place("starred"))).toBe(false);
+    expect(leavesList("snooze", place(null, "inbox"))).toBe(false);
   });
 });
 

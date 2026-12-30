@@ -14,11 +14,13 @@ and every change is approved by, and attributed to, the agent who asked.
 
 ```ts
 interface Provider { key: string; name: string; category: "issues"|"docs"|"chat"|"crm"|"payments"|"automation"|"files";
-  description: string; url: string; auth: "oauth"|"token"; token_help?: string; token_url?: string; starters: Starter[] }
+  description: string; url: string; auth: "oauth"|"token"; token_help?: string; token_url?: string;
+  app_actor?: true /* the product can act as the app on this instance ("Acting as the app") */; starters: Starter[] }
 interface Starter { label: string; prompt: string } // one-click asks on a ticket
 interface Integration { id: string; provider: string /* catalog key or "custom" */; name: string; host: string;
   url?: string /* catalog only; custom servers show the host, since a path can carry a secret */;
-  auth_type: "oauth"|"token"|"none"; status: "pending"|"connected"|"error"; enabled: boolean; last_error: string;
+  auth_type: "oauth"|"token"|"none"; actor: "user"|"app" /* whoever signed in, or the app ("Acting as the app") */;
+  status: "pending"|"connected"|"error"; enabled: boolean; last_error: string;
   icon_url: string | null /* custom servers: the server's advertised icon, else its site's; catalog products are drawn by the app */;
   tools: ToolInfo[]; starters: Starter[]; synced_at: string | null; created_at: string }
 interface ToolInfo { name: string; title: string; description: string;
@@ -37,8 +39,8 @@ interface Link { id: string; ticket_id: string; integration_id: string | null; p
 | --- | --- | --- | --- |
 | GET | `/v1/integrations/catalog` | viewer | → `{data: Provider[]}` |
 | GET | `/v1/integrations` | viewer | → `{data: Integration[]}` |
-| POST | `/v1/integrations` | admin user | `{provider, name?, url? /* custom */, auth? /* custom: oauth (default), token, none */, token?}` → 201 `{integration, authorize_url?}` |
-| POST | `/v1/integrations/{id}/authorize` | admin user | → `{integration, authorize_url}` (sign in again) |
+| POST | `/v1/integrations` | admin user | `{provider, name?, url? /* custom */, auth? /* custom: oauth (default), token, none */, token?, actor? /* app_actor providers: app (default) or user; app elsewhere is 422 invalid_actor */}` → 201 `{integration, authorize_url?}` |
+| POST | `/v1/integrations/{id}/authorize` | admin user | `{actor?}` (optional; the connection's own by default, `user` once the instance no longer has the app) → `{integration, authorize_url}` (sign in again) |
 | POST | `/v1/integrations/{id}/sync` | admin user | → `Integration` (fetches the tool list again) |
 | PATCH | `/v1/integrations/{id}` | admin user | `{name?, enabled?, disabled_tools? /* replaces */, ask_tools? /* replaces */, auto_tools? /* replaces */, token?}` → `Integration` |
 | DELETE | `/v1/integrations/{id}` | admin user | → 204. Credentials are deleted; ticket links stay as plain links |
@@ -60,6 +62,13 @@ normalized across providers; `external_state_name` is the provider's label. A st
 - Callback errors: `oauth_state`, `access_denied`, `forbidden` (no longer admin), `not_found`,
   `provider_error`, `sync_failed`.
 - API keys cannot connect (`403`): signing in to another service needs a person in a browser.
+- A server's refusal is reported with the request it refused and the server's own short reason
+  (a JSON-RPC error's message, an OAuth error and its description, or a short plain-text body):
+  control characters dropped, the connection's token masked, at most 200 characters, never its
+  headers. This is `last_error` and the `integration_failed` detail.
+- Transport: Streamable HTTP first. Only when `initialize` gets `400`, `404` or `405` does opendesk
+  try the older HTTP+SSE transport, and it uses it only when a `GET` opens a stream that names its
+  endpoint; otherwise the error is the answer to `initialize`.
 
 ### Icons
 
@@ -96,8 +105,42 @@ current icon. A new icon publishes `integration.updated`.
   A callback carrying `iss` (RFC 9207) must name the connection's issuer, and one from a server whose
   metadata says `authorization_response_iss_parameter_supported` must carry it; otherwise the code
   is never exchanged (`?error=oauth_state`).
-- Requests carry `resource` (RFC 8707). Access tokens refresh under a row lock; a refused
+- A sign-in again keeps the connection's client until it succeeds: the new one waits in
+  `oauth_pending_enc` and replaces `oauth_enc` on the callback, so an abandoned sign-in leaves a
+  working connection as it was.
+- Requests carry `resource` (RFC 8707), except at a product's own sign-in for apps ("Acting as the app"). Access tokens refresh under a row lock; a refused
   refresh marks the connection `error` ("Reconnect the integration").
+
+## Acting as the app
+
+A connection acts in the product as whoever signed in (`actor: "user"`), or as the app itself
+(`actor: "app"`), where the product has an app identity and the operator registered an app with it.
+Only Linear does today ([actor authorization](https://linear.app/developers/oauth-actor-authorization)):
+
+- `MCP_LINEAR_CLIENT_ID` (and `MCP_LINEAR_CLIENT_SECRET`) is an OAuth app registered at Linear
+  (Settings, API, OAuth applications) with the callback `<API_URL>/v1/integrations/oauth/callback`.
+  With it the catalog's Linear has `app_actor: true` and a new connection acts as the app unless
+  the admin picks `user`. Without it Linear signs in as before, and the app is never offered to
+  the MCP server's own sign-in.
+- `app` signs in at Linear's own OAuth (`linear.app/oauth/authorize`, `api.linear.app/oauth/token`),
+  not the MCP server's: PKCE `S256`, `actor=app`, the fixed scopes `read,write` (changing an app
+  token's scopes revokes the app's other tokens in the workspace), no `resource`. The client is
+  built from the instance's settings when the browser comes back and stored sealed in `oauth_enc`
+  once the code is exchanged; until then a connection keeps signing in as it did. The token is the
+  MCP server's bearer, so what Ollie creates through Linear's own tools is the app's.
+- `user` is the MCP server's own sign-in ("Sign-in"), as without an app.
+- A connection acting as the app also has two tools of opendesk's own, after the server's:
+  `opendesk_create_issue` (`{team /* key, name or id */, title, description?, priority? /* 0..4 */,
+  projectId?, parentId?, assigneeId?, stateId?, labelIds?}`) and `opendesk_comment_on_issue`
+  (`{issueId /* id or identifier */, body, parentId?}`). They call Linear's GraphQL API
+  (`issueCreate`, `commentCreate`) with the connection's token and add `createAsUser` (the
+  workspace's default bot's name, Ollie unless renamed) and `displayIconUrl` (its `avatar_url`,
+  sent only when it is https, since Linear fetches it), so Linear shows "Ollie (via <the app's
+  name>)". They are writes like any other: approval, `ask_tools`, `auto_tools` and turning off
+  apply, and a created issue is linked back to the ticket. A refusal from Linear is the call's
+  error, in Linear's words; a `401` refreshes the token once.
+- Switching (`POST …/authorize {actor}`) is a sign-in again; `actor` changes when it succeeds.
+  Audit: `integration.connected` carries `actor`.
 
 ## Security
 
@@ -143,7 +186,8 @@ Tools turned off in settings are neither offered nor run. `disabled_tools`, `ask
   it is written.
 - A procedure an automation runs (`contracts/ai.md` "Automations") calls reads, and writes on
   `auto_tools` only (`CallAuto`); a create-style write's link on the provider's hosts is linked to its
-  ticket the same way, `actor_type: "ai"` with no user.
+  ticket the same way, `actor_type: "ai"` with no user. A procedure with `ask_tools` is also offered the
+  writes that ask first, and never runs them: the call becomes Ollie's internal note for a teammate.
 
 ## Events
 
@@ -183,6 +227,7 @@ interface TicketPanel { id: string; kind: "shopify" | "http"; name: string;
   fields: ShopifyField[] /* shopify: what tickets show, in catalogue order; the defaults until an admin chooses. http: [] */;
   orders_shown?: number /* shopify: how many of the last orders show, 1 to 5, default 5 */;
   reference_pattern?: string /* http: the RE2 pattern that finds ticket.references ("The http request"); "" finds none */;
+  icon?: string /* http: one emoji or "lucide:<name>" of PanelIcons; absent wears the globe. A shopify panel shows Shopify's logo */;
   enabled: boolean; position: number; status: "connected" | "error" /* error: the last lookup found the credentials refused */;
   last_error: string; created_at: string; updated_at: string }
 interface TicketPanelData { panel_id: string; kind: "shopify" | "http";
@@ -224,8 +269,8 @@ into the same section.
 | method | path | role | body → response |
 | --- | --- | --- | --- |
 | GET | `/v1/ticket-panels` | viewer, `tickets:read` | → `{data: TicketPanel[]}` in `position` order |
-| POST | `/v1/ticket-panels` | admin user | `{kind, name?, shop? /* shopify: domain, handle or admin URL */, client_id?, client_secret? /* shopify: an app */, token? /* shopify: in place of the app */, fields?, orders_shown? /* shopify; 422 on http */, url?, reference_pattern? /* http; 422 on shopify */}` → 201 `{panel, secret? /* http: the signing secret, shown once */}`, `Cache-Control: no-store` |
-| PATCH | `/v1/ticket-panels/{id}` | admin user | `{name? /* trimmed, 1 to 64 characters, internal/displayname's rules: 422 invalid_name */, enabled?, position?, client_secret?, client_id? /* shopify: a new secret keeps the client ID */, token? /* shopify */, fields? /* shopify: the whole list; an unknown field, or line_prices without line_items: 422 */, orders_shown? /* shopify, 1 to 5 */, url?, reference_pattern? /* http: the default pattern stores the default, "" none; 422 when it does not compile, compiles to more than 64 instructions or matches an empty text */}` → `TicketPanel` |
+| POST | `/v1/ticket-panels` | admin user | `{kind, name?, shop? /* shopify: domain, handle or admin URL */, client_id?, client_secret? /* shopify: an app */, token? /* shopify: in place of the app */, fields?, orders_shown? /* shopify; 422 on http */, url?, reference_pattern?, icon? /* http; 422 on shopify */}` → 201 `{panel, secret? /* http: the signing secret, shown once */}`, `Cache-Control: no-store` |
+| PATCH | `/v1/ticket-panels/{id}` | admin user | `{name? /* trimmed, 1 to 64 characters, internal/displayname's rules: 422 invalid_name */, enabled?, position?, client_secret?, client_id? /* shopify: a new secret keeps the client ID */, token? /* shopify */, fields? /* shopify: the whole list; an unknown field, or line_prices without line_items: 422 */, orders_shown? /* shopify, 1 to 5 */, url?, reference_pattern? /* http: the default pattern stores the default, "" none; 422 when it does not compile, compiles to more than 64 instructions or matches an empty text */, icon? /* http: one emoji or "lucide:<name>" of PanelIcons, "" the globe; anything else, or on shopify, 422 */}` → `TicketPanel` |
 | POST | `/v1/ticket-panels/{id}/rotate-secret` | admin user | → `{panel, secret}` (http; the old secret stops at once) |
 | DELETE | `/v1/ticket-panels/{id}` | admin user | → 204 |
 | GET | `/v1/tickets/{id}/panels/{panelId}` | viewer, `tickets:read` | `?refresh=true` asks the product again; `?locale=fr`, the reader's interface language as a lowercase base language tag (`[a-z]{2,3}`, anything else ignored), is told to an http panel → `TicketPanelData`. A hidden or missing ticket, or a panel that is off or gone: `404` |
@@ -236,6 +281,13 @@ into the same section.
   becomes the panel's name unless one is given: `422 panel_failed` otherwise. An http URL passes the outbound
   URL rules: `422 invalid_url`. At most 10 panels per workspace (`409`), 30 new panels an hour (`429`).
 - API keys never connect (`403`): pasting another product's credentials needs a person.
+- An http panel's `icon` is one emoji (UTS #51, as a wiki page's) or `lucide:` and a name of
+  `PanelIcons` (`internal/integrations/panels/icon.go`, the app's copy `panelIcons.ts`, kept the same
+  by a test): `globe`, `bug`, `ticket`, `square-kanban`, `git-pull-request`, `credit-card`, `receipt`,
+  `wallet`, `shield-check`, `wrench`, `settings`, `terminal`, `book-open`, `file-text`, `database`,
+  `server`, `shopping-cart`, `store`, `package`, `truck`, `building-2`, `chart-line`, `life-buoy`,
+  `calendar`. The app draws it from its own list: nothing is fetched, and a name it does not know
+  shows the globe.
 - A lookup is one request within 3 s. Its answer is kept for a minute (a failure for 15 s; an http
   answer may choose 0 to 600 s with `cache_seconds`) per panel and contact (and ticket,
   references and `locale`, for http), and a changed panel never answers from before the change; `refresh` skips

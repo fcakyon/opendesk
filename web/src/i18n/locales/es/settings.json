@@ -177,7 +177,8 @@
       "admins": "Administradores",
       "agents": "Agentes",
       "viewers": "Lectores",
-      "invited": "Invitados"
+      "invited": "Invitados",
+      "noTwoFactor": "Sin 2FA"
     },
     "invites": {
       "title": "Invitaciones pendientes",
@@ -197,6 +198,12 @@
       "actions": "Acciones de la invitación a {{email}}"
     },
     "inviteDialog": {
+      "setup": "Usar la configuración de un compañero",
+      "defaultSetup": "Usar los valores predeterminados del espacio",
+      "findTeammate": "Buscar un compañero",
+      "sidebar": "Barra lateral y favoritos compartidos",
+      "limit": "Límite de {{limit}} tickets asignados",
+      "setupHint": "Los equipos seleccionados incluyen su correo y sus vistas compartidas. Los equipos privados, el correo personal, las firmas y los permisos se mantienen en la cuenta original.",
       "description": "Les llega un correo con un enlace para unirse. También puedes copiar el enlace desde las invitaciones pendientes. Los enlaces vencen a los 7 días.",
       "send": "Enviar invitaciones",
       "emails": "Direcciones de correo",
@@ -219,7 +226,11 @@
       "off": "No elimina mensajes",
       "own": "Elimina sus propias notas",
       "all": "Elimina las notas y respuestas de cualquier agente"
-    }
+    },
+    "twoFactorOn": "2FA",
+    "twoFactorOff": "Sin 2FA",
+    "twoFactorOnHint": "Inicia sesión con una app de autenticación o una passkey",
+    "twoFactorOffHint": "Aún no tiene app de autenticación ni passkey"
   },
   "teams": {
     "title": "Equipos",
@@ -278,6 +289,17 @@
     "emailUnverified": "Verifica tu correo para recibir notificaciones.",
     "verified": "Verificado",
     "resend": "Reenviar verificación",
+    "changeEmail": {
+      "change": "Cambiar",
+      "title": "Cambiar tu correo de inicio de sesión",
+      "description": "Enviamos un enlace a la nueva dirección. Tu cuenta pasa a usarla cuando se abre el enlace, en un plazo de 24 horas. Hasta entonces inicias sesión con {{email}}.",
+      "newEmail": "Nuevo correo",
+      "send": "Enviar el enlace",
+      "sent": "Abre el enlace que enviamos a {{email}}",
+      "pending": "Falta que abras el enlace que enviamos a {{email}}.",
+      "cancel": "Cancelar el cambio",
+      "cancelled": "Tu correo sigue siendo el mismo"
+    },
     "appearance": "Apariencia",
     "appearanceHint": "Se aplica a este navegador.",
     "conversation": {
@@ -474,7 +496,7 @@
     "domainLogosHint": "Toma el logotipo de cada empresa de su sitio web.",
     "subjectNumber": "Número de ticket en los asuntos",
     "subjectNumberOn": "Los correos a los clientes terminan el asunto con el número de ticket, como [#1042]. Las respuestas se asocian a su ticket por esta etiqueta y también por el hilo.",
-    "subjectNumberOff": "Los asuntos se envían sin el número de ticket, y las respuestas se asocian a su ticket por el hilo. Un correo que inicia la conversación, como el primero de un ticket que abrió un agente, conserva el número cuando el buzón envía de una forma que cambia el ID del correo (Microsoft, algunas conexiones de Google, Amazon SES), para que la respuesta del cliente siempre encuentre su ticket.",
+    "subjectNumberOff": "Los asuntos se envían sin el número de ticket, y las respuestas se asocian a su ticket por el hilo. Un correo que inicia la conversación, como el primero de un ticket que abrió un agente, conserva el número cuando el buzón envía de una forma que cambia el ID del correo (Microsoft, algunas conexiones de Google, Amazon SES, Mailkube), para que la respuesta del cliente siempre encuentre su ticket.",
     "reports": "Reportes",
     "onlineTime": "Tiempo en línea de los agentes",
     "onlineTimeOn": "Registra el tiempo que cada miembro tiene opendesk abierto con el estado En línea, para Reportes → Agentes. Desactívalo donde registrarlo necesite el consentimiento de tu equipo o el acuerdo de un comité de empresa.",
@@ -488,8 +510,16 @@
     "undoSendChatHint": "Las respuestas de chat esperan este tiempo antes de que el cliente las vea. Desactivado de forma predeterminada, para que el chat siga en vivo.",
     "undoOff": "Desactivado",
     "undoSeconds": "{{n}}s",
+    "chatWaitingAlerts": "Espera en el chat",
+    "chatWaitingAlertsHint": "Elige en qué chats el equipo ve el tiempo de espera y recibe alertas en tiempo real. La asignación y las notificaciones habituales de los tickets no cambian.",
+    "chatWaitingAll": "Todos los chats",
+    "chatWaitingExceptHandoffs": "Excepto los que deriva la IA",
+    "chatWaitingOff": "Desactivado",
     "snoozePresets": "Opciones para posponer",
     "snoozePresetsHint": "Las horas que ofrece el menú de posponer en los tickets y en Correo, en este orden, según el reloj de cada agente. Los agentes pueden igual elegir cualquier otro día y hora.",
+    "snoozeHides": "Ocultar tickets pospuestos",
+    "snoozeHidesOn": "Un ticket pospuesto sale de todas las listas y recuentos hasta que despierta, y espera en la carpeta Pospuestos. La búsqueda y Todos los tickets lo siguen encontrando.",
+    "snoozeHidesOff": "Un ticket pospuesto sigue en sus listas como en pausa hasta que despierta.",
     "snoozeKind": "Tipo de tiempo",
     "snoozeKindHours": "En … horas",
     "snoozeKindDays": "En … días",
@@ -511,7 +541,16 @@
     "collabReplyTo": "A dónde van las respuestas",
     "collabReplyToHint": "El Reply-To de esa respuesta, salvo que el miembro elija otro. Su dirección: las respuestas van a la dirección desde la que se envió y de ahí vuelven al ticket. La dirección del ticket: las respuestas van a la dirección del equipo, como cualquier correo.",
     "collabReplyToAddress": "Su dirección",
-    "collabReplyToMailbox": "La dirección del ticket"
+    "collabReplyToMailbox": "La dirección del ticket",
+    "security": "Seguridad",
+    "securityHint": "Cómo deben iniciar sesión los miembros en este espacio de trabajo.",
+    "requireTwoFactor": "Exigir autenticación en dos pasos",
+    "requireTwoFactorHint": "A los miembros sin una app de autenticación ni una passkey se les pide configurar una antes de abrir este espacio de trabajo. Las claves de API y el widget de chat no se ven afectados.",
+    "requireTwoFactorOwnerOnly": "Solo el propietario del espacio de trabajo puede cambiar esto.",
+    "requireTwoFactorOwnerFirst": "Primero activa la autenticación en dos pasos en tu propia cuenta.",
+    "requireTwoFactorSetUp": "Configurarla",
+    "requireTwoFactorOn": "La autenticación en dos pasos ahora es obligatoria",
+    "requireTwoFactorOff": "La autenticación en dos pasos ya no es obligatoria"
   },
   "display": {
     "title": "Estados y prioridades",

@@ -26,7 +26,7 @@ The panel asks for your email, password and a code from your authenticator app e
 - Turn on two-factor authentication in the app, under **Settings > Security**.
 - Have a password. If you only sign in with Google, Microsoft, GitHub or SSO, set one with **Forgot password** on the sign-in page.
 
-A panel session ends an hour after you last used it, and 12 hours after you signed in whatever you do. Turning off a user's two-factor authentication, deleting a user or a workspace and changing the admins ask for a fresh code.
+A panel session ends an hour after you last used it, and 12 hours after you signed in whatever you do. Turning off a user's two-factor authentication, changing a user's email, deleting a user or a workspace and changing the admins ask for a fresh code.
 
 ## Roles
 
@@ -34,13 +34,17 @@ A panel session ends an hour after you last used it, and 12 hours after you sign
 | --- | --- |
 | Viewer | See every page |
 | Support | Also sign users out, resend the confirmation email, suspend and restore users and workspaces, change a workspace's limits, grant AI usage and give a complimentary plan, retry and cancel jobs |
-| Super | Also turn off a user's two-factor authentication, delete users and workspaces, and add, change and remove admins |
+| Super | Also turn off a user's two-factor authentication, send the link that changes a user's email, delete users and workspaces, and add, change and remove admins |
 
 The role is checked on every request, so removing or downgrading an admin takes effect at once. There is always at least one super admin.
 
+## Changing a user's email
+
+People change their own sign-in email under **Settings > Profile** in the app. When someone can no longer do that, open the user in the panel and choose **Actions > Change email**. The new address gets a link, and the account moves to it when the link is opened, within 24 hours. The old address is told by email. Confirm who is asking first.
+
 ## Language
 
-The panel follows your browser's language: English, French or German. Any other language shows English. What the API itself writes, such as the names and details of the health checks, stays in English.
+The panel follows your browser’s language. It supports English, French, German and Hebrew, and falls back to English. Hebrew uses a right-to-left layout. The panel translates the names of the built-in health checks. Diagnostic details from the API stay in their original language.
 
 ## Suspending
 

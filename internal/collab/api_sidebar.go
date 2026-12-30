@@ -68,6 +68,25 @@ func defaultSidebar() SidebarPrefs {
 		RowOrder: map[string][]string{}, Names: map[string]string{}, Icons: map[string]string{}, ShowWaitingChats: new(bool), MailList: new(MailListBeside)}
 }
 
+// wikiRow is the wiki home's row in the More section (row key as in SidebarPrefs.Hidden).
+const wikiRow = "page:wiki"
+
+// starterSidebar is the sidebar of a member who never arranged it in workspace wid: the
+// defaults, and while the workspace has Pages on, without the wiki home's row, so Pages is the
+// one home for pages; the member adds the row back from Customize (contracts/collab.md "Pages and the wiki").
+func (s *service) starterSidebar(ctx context.Context, wid uuid.UUID) (SidebarPrefs, error) {
+	p := defaultSidebar()
+	err := products.RequirePages(ctx, s.d.DB.Pool, wid)
+	var disabled *products.DisabledError
+	switch {
+	case err == nil:
+		p.Hidden = []string{wikiRow}
+	case !errors.As(err, &disabled):
+		return SidebarPrefs{}, err
+	}
+	return p, nil
+}
+
 // normalized fills missing lists so the shape always has arrays.
 func (p SidebarPrefs) normalized() SidebarPrefs {
 	if p.Order == nil {
@@ -106,8 +125,22 @@ func (p SidebarPrefs) normalized() SidebarPrefs {
 	if p.ShowWaitingChats == nil {
 		p.ShowWaitingChats = new(bool)
 	}
-	if p.TicketDetails != nil && p.TicketDetails.Folded == nil {
-		p.TicketDetails = &TicketDetailsPrefs{Folded: []string{}}
+	if p.TicketDetails != nil {
+		td := *p.TicketDetails
+		if td.Folded == nil {
+			td.Folded = []string{}
+		}
+		if td.Order == nil {
+			td.Order = []string{}
+		}
+		hidden := make([]string, 0, len(td.Hidden))
+		for _, id := range td.Hidden {
+			if !slices.Contains(unhideable, id) {
+				hidden = append(hidden, id)
+			}
+		}
+		td.Hidden = hidden
+		p.TicketDetails = &td
 	}
 	if p.MailList == nil || (*p.MailList != MailListBeside && *p.MailList != MailListHidden) {
 		p.MailList = new(MailListBeside)
@@ -177,20 +210,20 @@ func validateSidebar(p SidebarPrefs) error {
 	return nil
 }
 
-// loadSidebar reads the member's saved preferences, or the defaults.
+// loadSidebar reads the member's saved preferences, or the starting sidebar.
 func (s *service) loadSidebar(ctx context.Context, wid, uid uuid.UUID) (SidebarPrefs, error) {
 	var raw []byte
 	err := s.d.DB.Pool.QueryRow(ctx, `SELECT prefs FROM collab_sidebar_prefs WHERE workspace_id = $1 AND user_id = $2`,
 		wid, uid).Scan(&raw)
 	if db.IsNotFound(err) {
-		return defaultSidebar(), nil
+		return s.starterSidebar(ctx, wid)
 	}
 	if err != nil {
 		return SidebarPrefs{}, err
 	}
 	var stored SidebarPrefs
 	if json.Unmarshal(raw, &stored) != nil {
-		return defaultSidebar(), nil
+		return s.starterSidebar(ctx, wid)
 	}
 	return stored.normalized(), nil
 }
@@ -266,6 +299,23 @@ func (s *service) registerSidebarRoutes(api huma.API) {
 					in.Body.MailList = saved.MailList
 				}
 			}
+			// A client that knows the folds but not the order or the hidden sections keeps them.
+			if td := in.Body.TicketDetails; td != nil && (td.Order == nil || td.Hidden == nil) {
+				saved, err := s.loadSidebar(ctx, p.WorkspaceID, p.UserID)
+				if err != nil {
+					return nil, httpx.Wrap(err)
+				}
+				merged := *td
+				if saved.TicketDetails != nil {
+					if merged.Order == nil {
+						merged.Order = saved.TicketDetails.Order
+					}
+					if merged.Hidden == nil {
+						merged.Hidden = saved.TicketDetails.Hidden
+					}
+				}
+				in.Body.TicketDetails = &merged
+			}
 			prefs := in.Body.normalized()
 			if err := validateSidebar(prefs); err != nil {
 				return nil, err
@@ -288,7 +338,7 @@ func (s *service) registerSidebarRoutes(api huma.API) {
 			}
 			lists := [][]string{prefs.Order, prefs.Hidden, prefs.ExpandedAccounts, prefs.AutoPins}
 			if prefs.TicketDetails != nil {
-				lists = append(lists, prefs.TicketDetails.Folded)
+				lists = append(lists, prefs.TicketDetails.Folded, prefs.TicketDetails.Order, prefs.TicketDetails.Hidden)
 			}
 			for _, list := range lists {
 				for _, item := range list {

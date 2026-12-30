@@ -69,6 +69,7 @@ export const qk = {
   get workspace() {
     return w(["workspace"] as const);
   },
+  email: ["me", "email"] as const,
   sessions: ["me", "sessions"] as const,
   get counts() {
     return w(["tickets", "counts"] as const);
@@ -468,6 +469,8 @@ export const q = {
   /** The workspace's starter Space, or null (another workspace's with inWorkspace). */
   starter: () => queryOptions({ queryKey: qk.starter, queryFn: async () => normalizeSpace((await api.starterSpace.get())?.space), staleTime: 60_000 }),
   workspace: () => queryOptions({ queryKey: qk.workspace, queryFn: api.workspaces.current }),
+  /** The account's sign-in email and the one waiting to be confirmed. */
+  email: () => queryOptions({ queryKey: qk.email, queryFn: api.me.email }),
   sessions: () => list(qk.sessions, api.me.sessions),
   /** Sidebar ticket counts: all zero while the workspace has Tickets off, which the API answers with feature_disabled. */
   counts: () =>
@@ -602,8 +605,9 @@ export const q = {
       getNextPageParam: (last) => last.next_cursor,
     }),
   kbCollections: () => list(qk.kbCollections, () => api.kb.collections.list({ limit: 100 })),
+  // Every page: the knowledge base counts and lists all of them. A search (q) answers with one.
   kbArticles: (query: { collection_id?: string; status?: "draft" | "published"; q?: string; for_brand_id?: string }) =>
-    list(qk.kbArticles(query), () => api.kb.articles.search({ ...query, limit: 100 })),
+    queryOptions({ queryKey: qk.kbArticles(query), queryFn: () => allPages((page) => api.kb.articles.search({ ...query, ...page })) }),
   kbArticle: (id: string) => queryOptions({ queryKey: qk.kbArticle(id), queryFn: () => api.kb.articles.get(id) }),
   changelogEntries: (query: ChangelogFilters) =>
     infiniteQueryOptions({

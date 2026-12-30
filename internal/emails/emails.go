@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/useopendesk/opendesk/internal/config"
 	"github.com/useopendesk/opendesk/internal/mailer"
@@ -75,6 +76,70 @@ func VerifyEmail(s Site, link string) mailer.Mail {
 			Contact: s.Contact,
 		},
 	})
+}
+
+// ConfirmNewEmail asks the new address of an account to confirm it.
+func ConfirmNewEmail(s Site, link string) mailer.Mail {
+	return s.build(mailer.Email{
+		Subject:   "Confirm your new email",
+		Preheader: "One click to use this address for your opendesk account.",
+		Heading:   "Confirm your new email",
+		Intro: []string{"Confirm this address to use it for your opendesk account. You then sign in with it, and sign-in help and notification emails come here.",
+			"Until you do, the account keeps its current address."},
+		Button: &mailer.Button{Label: "Confirm new email", URL: link},
+		Outro:  []string{"The link works for 24 hours and only once."},
+		Footer: mailer.Footer{
+			Reason:  "You get this email because someone asked to use this address for their opendesk account. If that was not you, ignore it and nothing happens.",
+			Contact: s.Contact,
+		},
+	})
+}
+
+// EmailChangeRequested tells the current address of an account that a new one was asked
+// for. byAdmin: an administrator of the instance asked, not the person.
+func EmailChangeRequested(s Site, newEmail string, byAdmin bool) mailer.Mail {
+	who := "Someone signed in to your opendesk account asked"
+	if byAdmin {
+		who = "An administrator of this opendesk instance asked"
+	}
+	return s.build(mailer.Email{
+		Subject:   "Your sign-in email is about to change",
+		Preheader: "The change happens once the new address is confirmed.",
+		Heading:   "Your sign-in email is about to change",
+		Intro: []string{who + " to change its email address to " + maskEmail(newEmail) + ". The change happens once the link sent there is opened.",
+			"If this was expected, there is nothing to do. If it was not, reset your password now: that cancels the change and signs every device out."},
+		Button: &mailer.Button{Label: "Reset password", URL: s.App("/forgot")},
+		Footer: mailer.Footer{
+			Reason:  "You get this email because this is the sign-in address of an opendesk account. We always send it, so you know about every change.",
+			Contact: s.Contact,
+		},
+	})
+}
+
+// EmailChanged tells the old address of an account that the account left it.
+func EmailChanged(s Site, newEmail string) mailer.Mail {
+	return s.build(mailer.Email{
+		Subject:   "Your sign-in email was changed",
+		Preheader: "Your opendesk account no longer uses this address.",
+		Heading:   "Your sign-in email was changed",
+		Intro: []string{"Your opendesk account now uses " + maskEmail(newEmail) + ". This address no longer signs in and gets no more email about the account.",
+			"If this was you, there is nothing to do. If it was not, contact the administrator of your workspace right away."},
+		Footer: mailer.Footer{
+			Reason:  "You get this email because this was the sign-in address of an opendesk account. We always send it, so you know about every change.",
+			Contact: s.Contact,
+		},
+	})
+}
+
+// maskEmail names an address without giving it away: the old mailbox may be read by
+// someone else by now.
+func maskEmail(email string) string {
+	at := strings.LastIndex(email, "@")
+	if at < 1 {
+		return "a new address"
+	}
+	_, n := utf8.DecodeRuneInString(email)
+	return email[:n] + "***" + email[at:]
 }
 
 // ResetPassword sends a password reset link.
@@ -154,6 +219,7 @@ const (
 	PasskeyAdded       SecurityChange = "passkey_added"
 	PasskeyRemoved     SecurityChange = "passkey_removed"
 	ProviderLinked     SecurityChange = "provider_linked"
+	ProviderUnlinked   SecurityChange = "provider_unlinked"
 )
 
 // securityChanges are each change's subject and first line.
@@ -166,6 +232,7 @@ var securityChanges = map[SecurityChange][2]string{
 	PasskeyAdded:       {"A passkey was added", "A passkey was added to your opendesk account. It can now be used to sign in."},
 	PasskeyRemoved:     {"A passkey was removed", "A passkey was removed from your opendesk account. It can no longer be used to sign in."},
 	ProviderLinked:     {"A sign-in method was added", "A new way to sign in was linked to your opendesk account."},
+	ProviderUnlinked:   {"A sign-in method was removed", "A way to sign in was unlinked from your opendesk account. It can no longer be used to sign in."},
 }
 
 // SecurityNotice tells a person their sign-in settings changed. detail names what changed

@@ -20,6 +20,7 @@ import { isSeverity, pct } from "@/lib/decisions";
 import { MessageItem, type ThreadActions } from "./MessageItem";
 import { LiveAgentReply } from "./AgentReply";
 import { WhyPopover } from "./WhyPopover";
+import { ProcedureLog } from "./ProcedureLog";
 import { CallEntry } from "./CallEntry";
 import { latestMessageFloor, stickToBottom, type Stick } from "./stickToBottom";
 import { BotFace } from "@/components/bots/BotFace";
@@ -379,7 +380,7 @@ function ActivityLine({ a }: { a: Activity }) {
   const { text, hue } = line;
   const icon = bot ? <BotFace look={bot.look} image={bot.image_url} size={20} /> : ai ? <OllieAvatar size={20} className="rounded-sm" /> : line.icon;
   return (
-    <div className="flex items-center gap-2.5 py-1 pl-[18px] text-[12px] text-fg-3">
+    <div className="flex items-center gap-2.5 py-1 ps-[18px] text-[12px] text-fg-3">
       <span
         className={cn(
           "flex size-5 shrink-0 items-center justify-center rounded-sm [&_svg]:size-3",
@@ -392,6 +393,10 @@ function ActivityLine({ a }: { a: Activity }) {
       {a.type === "ai_skipped" && <SkippedWhy data={a.data} ollie={ollie} />}
       {ai && <DecisionMeta a={a} ollie={ollie} />}
       {a.type === "ai_handoff" && <HandoffWhy data={a.data} ollie={ollie} />}
+      {a.type === "ai_procedure_ran" && <ProcedureLog data={a.data} />}
+      {a.type !== "ai_procedure_ran" && a.data.via === "procedure" && typeof a.data.procedure_name === "string" && (
+        <span className="min-w-0 shrink truncate text-[11px] text-fg-4">{t("activity.viaProcedure", { name: a.data.procedure_name })}</span>
+      )}
       <span className="flex-1" />
       <Tooltip content={fullDate(a.created_at)}>
         <time dateTime={a.created_at} className="mono shrink-0 text-[10.5px] text-fg-4">
@@ -415,7 +420,7 @@ export function HandoffWhy({ data, ollie }: { data: Record<string, unknown>; oll
     <WhyPopover title={t(`activity.handoffRule.${data.rule}`, botWho(data, ollie))}>
       {reason && (
         <p className="mt-1.5 text-[12px] leading-[18px] text-fg-2" data-ph-mask>
-          <span className="label-caps mr-1.5">{t("activity.handoffReason")}</span>
+          <span className="label-caps me-1.5">{t("activity.handoffReason")}</span>
           {reason}
         </p>
       )}
@@ -466,7 +471,7 @@ export function TypingIndicator({ ticketId, contactName }: { ticketId: string; c
   if (!agents.length && !customer) return null;
   const who = customer ? (contactName ?? t("activity.customer")) : agents.map((a) => a.name.split(" ")[0]).join(", ");
   return (
-    <div aria-live="polite" className="flex items-center gap-2.5 py-1 pl-[18px] text-[12px] text-fg-3 animate-rise-in motion-reduce:animate-none">
+    <div aria-live="polite" className="flex items-center gap-2.5 py-1 ps-[18px] text-[12px] text-fg-3 animate-rise-in motion-reduce:animate-none">
       <span className="flex size-5 items-center justify-center rounded-sm bg-sunken">
         <TypingDots />
       </span>
@@ -602,7 +607,7 @@ export function Timeline({
                   <Skeleton className="size-6 rounded-sm" />
                   <Skeleton className="h-2.5 w-32" />
                 </div>
-                <div className="mt-4 flex flex-col gap-2 pl-[34px]">
+                <div className="mt-4 flex flex-col gap-2 ps-[34px]">
                   <Skeleton className="h-2.5 w-[85%]" />
                   <Skeleton className="h-2.5 w-[70%]" />
                   <Skeleton className="h-2.5 w-[40%]" />

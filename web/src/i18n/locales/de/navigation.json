@@ -103,6 +103,7 @@
     "pending": "Wartend",
     "solved": "Gelöst",
     "spam": "Spam",
+    "snoozed": "Zurückgestellt",
     "all": "Alle Tickets"
   },
   "groups": {
@@ -110,6 +111,8 @@
     "workspace": "Workspace",
     "inbox": "Posteingang",
     "channels": "Kanäle",
+    "tickets": "Tickets",
+    "mail": "Mail",
     "ai": "KI",
     "developers": "Entwickler",
     "admin": "Admin"

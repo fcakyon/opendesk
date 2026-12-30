@@ -25,16 +25,23 @@
     "label": "Emoji",
     "add": "Ajouter une icône",
     "change": "Changer l’icône",
-    "search": "Rechercher un emoji",
+    "search": "Rechercher ou coller un emoji",
     "remove": "Retirer",
     "none": "Aucun emoji ne correspond.",
+    "common": "Courants",
+    "loading": "Chargement de tous les emoji",
+    "jump": "Groupes d’emoji",
     "groups": {
       "work": "Travail",
       "symbols": "Symboles",
       "people": "Personnes",
       "objects": "Objets",
       "nature": "Nature",
-      "travel": "Lieux"
+      "travel": "Lieux",
+      "smileys": "Smileys",
+      "food": "Nourriture",
+      "activities": "Activités",
+      "flags": "Drapeaux"
     }
   },
   "page": {
@@ -405,6 +412,18 @@
     "print": {
       "menu": "Imprimer ou enregistrer en PDF",
       "shortcut": "Mod+P"
+    },
+    "table": {
+      "rowAbove": "Ajouter une ligne au-dessus",
+      "rowBelow": "Ajouter une ligne en dessous",
+      "columnLeft": "Ajouter une colonne à gauche",
+      "columnRight": "Ajouter une colonne à droite",
+      "headerRow": "Ligne d’en-tête",
+      "mergeOrSplit": "Fusionner ou scinder les cellules",
+      "delete": "Supprimer",
+      "deleteRow": "Supprimer la ligne",
+      "deleteColumn": "Supprimer la colonne",
+      "deleteTable": "Supprimer le tableau"
     }
   },
   "cover": {

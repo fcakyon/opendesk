@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useNavigate, useParams } from "@tanstack/react-router";
+import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { Plus, Trash2 } from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -14,6 +14,7 @@ import { useConfirm } from "@/components/ui/confirm";
 import { toast } from "@/components/ui/toast";
 import { RichEditor } from "@/components/editor/RichEditor";
 import { TemplateEditor } from "@/components/templates/TemplateEditor";
+import { EmailChips } from "@/components/tickets/detail/composerParts";
 import { UnsavedGuard } from "@/components/settings2/UnsavedGuard";
 import {
   SinglePick,
@@ -32,14 +33,20 @@ import { ConditionRow, RemoveButton, conditionInvalid, isFieldRule, type Rule } 
 import {
   actionFitsTrigger,
   actionLabel,
+  MAX_FORWARD_TO,
   actionNeedsValue,
   aiActions,
   callFields,
+  cleanSubject,
+  durationFields,
+  hasWaitCondition,
   isPhraseOp,
   mergeWindows,
   newAction,
   offered,
   phrases,
+  senderDomain,
+  timeStarter,
   validMergeWindow,
   validPhrases,
 } from "@/components/settings2/automation";
@@ -50,7 +57,7 @@ import { useAI } from "@/lib/ai";
 import { useTranslation } from "react-i18next";
 import { api } from "@/lib/api/endpoints";
 import { errorMessage } from "@/lib/api/client";
-import type { Action, ActionType, Automation, AutomationTrigger, Condition, ConditionField } from "@/lib/api/types";
+import type { Action, ActionType, Automation, AutomationMatch, AutomationTrigger, Condition, ConditionField } from "@/lib/api/types";
 import {
   FieldValueInput,
   useAutomationFields,
@@ -63,12 +70,18 @@ import { RuleHint, hintLink } from "@/components/settings2/bits";
 import { tone, type Tone } from "@/lib/tones";
 import { sameJSON } from "@/lib/sameJSON";
 
-/** Built-in fields an automation offers: call fields only on call_ended, and never a destination's time. */
-const automationFields = (trigger: AutomationTrigger, severity: boolean) => (f: ConditionField) => f !== "time" && (trigger === "call_ended" || !callFields.has(f)) && (severity || f !== "severity");
+/** Built-in fields an automation offers: call fields only on call_ended, durations only on time (never Ollie's
+ *  questions there), and never a destination's time. */
+const automationFields = (trigger: AutomationTrigger, severity: boolean) => (f: ConditionField) =>
+  f !== "time" &&
+  (trigger === "call_ended" || !callFields.has(f)) &&
+  (trigger === "time" ? f !== "ai_decide" : !durationFields.has(f)) &&
+  (severity || f !== "severity");
 
 type Draft = {
   name: string;
   trigger: AutomationTrigger;
+  match: AutomationMatch;
   conditions: Rule[];
   actions: Action[];
   enabled: boolean;
@@ -77,6 +90,7 @@ type Draft = {
 const blank: Draft = {
   name: "",
   trigger: "ticket_created",
+  match: "all",
   conditions: [{ field: "subject", op: "contains", value: "" }],
   actions: [{ type: "add_tag", value: "" }],
   enabled: true,
@@ -112,6 +126,11 @@ export default function AutomationEdit() {
     from: "/app/settings/automations/$automationId",
   });
   const isNew = automationId === "new";
+  // A new automation for mail from one sender starts with that sender as its condition; the admin picks the actions.
+  const { from, subject } = useSearch({ from: "/app/settings/automations/$automationId" });
+  const like = isNew ? from : undefined;
+  const likeDomain = like ? senderDomain(like) : "";
+  const likeSubject = like && subject ? cleanSubject(subject) : "";
   const role = useRole();
   const display = useDisplay();
   const { data: all, isLoading } = useQuery({
@@ -133,16 +152,24 @@ export default function AutomationEdit() {
   const [actKeys, setActKeys] = useState<number[]>([]);
 
   const initial: Draft | null = useMemo(() => {
+    if (like)
+      return {
+        ...blank,
+        name: t("edit.like.name", { sender: like }).slice(0, 80),
+        conditions: [{ field: "from_email", op: "equals", value: like }],
+        actions: [],
+      };
     if (isNew) return blank;
     if (!existing) return null;
     return {
       name: existing.name,
       trigger: existing.trigger,
+      match: existing.match ?? "all",
       conditions: existing.conditions as Rule[],
       actions: existing.actions,
       enabled: existing.enabled,
     };
-  }, [isNew, existing]);
+  }, [isNew, existing, like, t]);
 
   const [draft, setDraft] = useState<Draft | null>(initial);
   const [showErrors, setShowErrors] = useState(false);
@@ -160,6 +187,8 @@ export default function AutomationEdit() {
     mutationFn: (d: Draft) => {
       const body = {
         ...d,
+        // A time automation's scan needs every condition (contracts/api.md "Time automations").
+        match: d.trigger === "time" ? "all" : d.match,
         // The API type narrows ops to the built-in set; field rules carry their own (contracts/api.md).
         conditions: d.conditions as Condition[],
         name: d.name.trim(),
@@ -184,6 +213,7 @@ export default function AutomationEdit() {
         setDraft({
           name: a.name,
           trigger: a.trigger,
+          match: a.match ?? "all",
           conditions: a.conditions as Rule[],
           actions: a.actions,
           enabled: a.enabled,
@@ -241,7 +271,9 @@ export default function AutomationEdit() {
       ? !a.field
       : a.type === "merge_into_open_ticket"
         ? !validMergeWindow(a.value)
-        : actionNeedsValue(a.type) && (a.type === "send_reply" || a.type === "add_note" ? isEmptyHtml(a.value) : !a.value.trim()));
+        : a.type === "forward_email"
+          ? !a.to?.length || a.to.length > MAX_FORWARD_TO
+          : actionNeedsValue(a.type) && (a.type === "send_reply" || a.type === "add_note" ? isEmptyHtml(a.value) : !a.value.trim()));
   const problems: string[] = [];
   if (!draft.name.trim()) problems.push(t("edit.problems.name"));
   if (!draft.actions.length) problems.push(t("edit.problems.action"));
@@ -251,6 +283,9 @@ export default function AutomationEdit() {
   if (draft.actions.some((a) => offTrigger(a) && a.type !== "run_procedure")) problems.push(t("edit.problems.mergeTrigger"));
   if (draft.actions.some((a) => offTrigger(a) && a.type === "run_procedure")) problems.push(t("edit.problems.procedureTrigger"));
   if (draft.trigger !== "call_ended" && draft.conditions.some((c) => callFields.has(c.field as ConditionField))) problems.push(t("edit.problems.callTrigger"));
+  if (draft.trigger !== "time" && draft.conditions.some((c) => durationFields.has(c.field as ConditionField))) problems.push(t("edit.problems.durationTrigger"));
+  if (draft.trigger === "time" && !hasWaitCondition(draft.conditions)) problems.push(t("edit.problems.timeWait"));
+  if (draft.trigger === "time" && draft.conditions.some((c) => c.field === "ai_decide")) problems.push(t("edit.problems.timeDecide"));
 
   const rowMotion = {
     layout: reduce ? false : ("position" as const),
@@ -276,6 +311,27 @@ export default function AutomationEdit() {
   const removeAction = (i: number) => {
     setActKeys((k) => k.filter((_, j) => j !== i));
     set({ actions: draft.actions.filter((_, j) => j !== i) });
+  };
+
+  // The sender's condition switches between the one address and everyone at its domain.
+  const likeSenderAt = like && likeDomain
+    ? draft.conditions.findIndex((c) => !isFieldRule(c) && c.field === "from_email" && ((c.op === "equals" && c.value === like) || (c.op === "contains" && c.value === likeDomain)))
+    : -1;
+  const likeIsDomain = likeSenderAt >= 0 && draft.conditions[likeSenderAt].op === "contains";
+  const toggleLikeDomain = () =>
+    set({
+      conditions: draft.conditions.map((c, i) =>
+        i === likeSenderAt && like ? (likeIsDomain ? { field: "from_email", op: "equals", value: like } : { field: "from_email", op: "contains", value: likeDomain }) : c,
+      ),
+    });
+
+  // The ticket's subject can be matched too, while no subject condition of the admin's own is there.
+  const subjectAt = draft.conditions.findIndex((c) => !isFieldRule(c) && c.field === "subject" && c.op === "contains" && c.value === likeSubject);
+  const ownSubject = draft.conditions.some((c, i) => i !== subjectAt && !isFieldRule(c) && c.field === "subject");
+  const toggleLikeSubject = () => {
+    if (subjectAt >= 0) return removeCondition(subjectAt);
+    setCondKeys((k) => [...k, seq.current++]);
+    set({ conditions: [...draft.conditions, { field: "subject", op: "contains", value: likeSubject }] });
   };
 
   const submit = () => {
@@ -359,25 +415,54 @@ export default function AutomationEdit() {
             <Select
               size="sm"
               value={draft.trigger}
-              onChange={(trigger) =>
-                // A new automation's blank first condition becomes a call one when it is about calls.
+              onChange={(trigger) => {
+                // A new automation's blank first condition becomes a call one when it is about calls, and
+                // "pending for more than 3 days" when it runs on time.
+                const blankFirst = draft.conditions.length === 1 && !isFieldRule(draft.conditions[0]) && draft.conditions[0].field === "subject" && !draft.conditions[0].value;
                 set(
-                  trigger === "call_ended" && draft.conditions.length === 1 && !isFieldRule(draft.conditions[0]) && draft.conditions[0].field === "subject" && !draft.conditions[0].value
+                  blankFirst && trigger === "call_ended"
                     ? { trigger, conditions: [{ field: "call_outcome", op: "equals", value: "missed" }] }
-                    : { trigger },
-                )
-              }
+                    : blankFirst && trigger === "time"
+                      ? { trigger, conditions: timeStarter.map((c) => ({ ...c })) }
+                      : { trigger },
+                );
+              }}
               options={triggerItems().filter((x) => x.value !== "call_ended" || hasPhone || draft.trigger === "call_ended")}
               className="w-[240px]"
               aria-label={t("edit.trigger")}
             />
+            {draft.trigger === "time" && <span className="text-[12px] text-fg-3">{t("edit.timeHint")}</span>}
           </div>
         </Step>
 
         <Step
           n={2}
           hue="amber"
-          title={draft.conditions.length ? t("edit.ifAll") : t("edit.everyTicket")}
+          title={
+            draft.conditions.length ? (
+              <span className="flex items-center gap-1.5">
+                {t("edit.matchBefore")}
+                {draft.trigger === "time" ? (
+                  <span className="font-semibold">{t("edit.matchAll")}</span>
+                ) : (
+                  <Select
+                    size="sm"
+                    value={draft.match}
+                  onChange={(match) => set({ match })}
+                  options={[
+                    { value: "all", label: t("edit.matchAll") },
+                    { value: "any", label: t("edit.matchAny") },
+                  ]}
+                  className="w-auto font-semibold"
+                  aria-label={t("edit.matchLabel")}
+                />
+                )}
+                {t("edit.matchAfter")}
+              </span>
+            ) : (
+              t("edit.everyTicket")
+            )
+          }
           hint={draft.conditions.length ? undefined : t("edit.noConditions")}
         >
           <AnimatePresence initial={false}>
@@ -386,6 +471,7 @@ export default function AutomationEdit() {
                 <ConditionRow
                   c={c}
                   first={i === 0}
+                  any={draft.match === "any" && draft.trigger !== "time"}
                   allow={automationFields(draft.trigger, display.severity)}
                   invalid={showErrors && condInvalid(c)}
                   onChange={(nc) =>
@@ -398,10 +484,24 @@ export default function AutomationEdit() {
               </motion.div>
             ))}
           </AnimatePresence>
-          <div className="px-3 py-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
             <Button size="xs" variant="ghost" icon={<Plus className="size-3" />} onClick={addCondition}>
               {t("edit.addCondition")}
             </Button>
+            {(likeSenderAt >= 0 || (likeSubject && !ownSubject)) && (
+              <div className="flex flex-wrap items-center gap-1">
+                {likeSubject && !ownSubject && (
+                  <Button size="xs" variant="ghost" onClick={toggleLikeSubject}>
+                    {subjectAt >= 0 ? t("edit.like.noSubject") : t("edit.like.subject")}
+                  </Button>
+                )}
+                {likeSenderAt >= 0 && (
+                  <Button size="xs" variant="ghost" onClick={toggleLikeDomain}>
+                    {likeIsDomain ? t("edit.like.sender", { address: like }) : t("edit.like.domain", { domain: likeDomain.slice(1) })}
+                  </Button>
+                )}
+              </div>
+            )}
           </div>
         </Step>
 
@@ -449,13 +549,13 @@ export default function AutomationEdit() {
 }
 
 /** One card in the flow, hung on a thin vertical rail with a step dot. */
-function Step({ n, title, hint, children, last, hue }: { n: number; title: string; hint?: string; children: ReactNode; last?: boolean; hue: Tone }) {
+function Step({ n, title, hint, children, last, hue }: { n: number; title: ReactNode; hint?: string; children: ReactNode; last?: boolean; hue: Tone }) {
   return (
-    <div className="relative pb-5 pl-9 last:pb-0">
-      {!last && <span aria-hidden className="absolute bottom-0 left-[11px] top-7 w-px bg-line" />}
+    <div className="relative pb-5 ps-9 last:pb-0">
+      {!last && <span aria-hidden className="absolute bottom-0 start-[11px] top-7 w-px bg-line" />}
       <span
         aria-hidden
-        className={cn("mono absolute left-0 top-2 flex size-6 items-center justify-center rounded-md text-[11px] font-semibold", tone[hue].chip)}
+        className={cn("mono absolute start-0 top-2 flex size-6 items-center justify-center rounded-md text-[11px] font-semibold", tone[hue].chip)}
       >
         {n}
       </span>
@@ -521,7 +621,7 @@ function ActionRow({
       break;
     case "assign_user":
       control = (
-        <SinglePick items={members} value={a.value} onChange={set} placeholder={ts("edit.chooseTeammate")} invalid={invalid} width={280} className="w-full" />
+        <SinglePick items={[{ value: "none", label: ts("edit.assignNobody") }, ...members]} value={a.value} onChange={set} placeholder={ts("edit.chooseTeammate")} invalid={invalid} width={280} className="w-full" />
       );
       break;
     case "assign_replier":
@@ -568,12 +668,21 @@ function ActionRow({
       control = <WebhookControl value={a.value} onChange={set} invalid={invalid} />;
       hint = <WebhookHint />;
       break;
+    case "forward_email":
+      control = (
+        <label className="flex h-8 items-center gap-2 text-[12.5px] text-fg-2">
+          <Switch checked={a.include_attachments !== false} onCheckedChange={(include_attachments) => onChange({ ...a, include_attachments })} />
+          {ts("edit.forwardFiles")}
+        </label>
+      );
+      hint = ts("edit.forwardHint");
+      break;
     case "ai_triage": {
       const n = cost("triage");
       control = (
         <span className="text-[12px] text-fg-3">
           {t("automation.ai_triage_hint")}
-          {n !== null && <span className="mono ml-1.5 whitespace-nowrap text-[11px] text-fg-4">{t("automation.per_run", { cost: formatUsd(n, { precise: true }) })}</span>}
+          {n !== null && <span className="mono ms-1.5 whitespace-nowrap text-[11px] text-fg-4">{t("automation.per_run", { cost: formatUsd(n, { precise: true }) })}</span>}
         </span>
       );
       break;
@@ -598,7 +707,7 @@ function ActionRow({
       {rich && (
         <div
           className={cn(
-            "ml-11 mt-2 rounded-md border focus-within:border-fg-3 focus-within:shadow-[0_0_0_3px_var(--focus)]",
+            "ms-11 mt-2 rounded-md border focus-within:border-fg-3 focus-within:shadow-[0_0_0_3px_var(--focus)]",
             invalid ? "border-danger" : "border-line",
             a.type === "add_note" && "bg-note",
           )}
@@ -610,7 +719,18 @@ function ActionRow({
           )}
         </div>
       )}
-      {hint && <RuleHint className={cn("ml-11", rich && "mt-1.5")}>{hint}</RuleHint>}
+      {a.type === "forward_email" && (
+        <div
+          className={cn(
+            "ms-11 mt-2 overflow-hidden rounded-md border focus-within:border-fg-3 focus-within:shadow-[0_0_0_3px_var(--focus)]",
+            invalid ? "border-danger" : "border-line",
+          )}
+        >
+          <EmailChips label={ts("edit.forwardTo")} values={a.to ?? []} onChange={(to) => onChange({ ...a, to })} contacts={false} />
+          <RichEditor value={a.value} onChange={set} placeholder={ts("edit.forwardNotePlaceholder")} contentClassName="min-h-[56px]" ariaLabel={ts("edit.forwardNote")} />
+        </div>
+      )}
+      {hint && <RuleHint className={cn("ms-11", (rich || a.type === "forward_email") && "mt-1.5")}>{hint}</RuleHint>}
     </div>
   );
 }

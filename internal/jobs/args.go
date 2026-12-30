@@ -122,6 +122,9 @@ const (
 	TriggerTicketUpdated = "ticket_updated"
 	// TriggerCallEnded: a phone call reached its final state (contracts/phone.md).
 	TriggerCallEnded = "call_ended"
+	// TriggerTime: a scan every few minutes runs these automations on tickets whose
+	// durations match, once per ticket until it changes (contracts/api.md "Time automations").
+	TriggerTime = "time"
 )
 
 // TicketTriggerArgs runs SLA assignment, automations, auto-assignment and notifications
@@ -138,6 +141,17 @@ type TicketTriggerArgs struct {
 }
 
 func (TicketTriggerArgs) Kind() string { return "helpdesk.ticket_trigger" }
+
+// NewTicketNotifyArgs announces a new ticket nobody is assigned to once
+// settings.new_ticket_notify_delay has passed; who hears is decided then.
+type NewTicketNotifyArgs struct {
+	WorkspaceID uuid.UUID  `json:"workspace_id"`
+	TicketID    uuid.UUID  `json:"ticket_id"`
+	MessageID   *uuid.UUID `json:"message_id,omitempty"`
+	ActorUserID *uuid.UUID `json:"actor_user_id,omitempty"`
+}
+
+func (NewTicketNotifyArgs) Kind() string { return "helpdesk.new_ticket_notify" }
 
 // WebhookDispatchArgs fans one event out to matching webhooks. Owner: core.
 type WebhookDispatchArgs struct {
@@ -423,6 +437,16 @@ type PushBadgeArgs struct {
 
 func (PushBadgeArgs) Kind() string { return "push.badge" }
 
+// AppleRevokeArgs revokes a Sign in with Apple grant after its identity was unlinked or
+// its account deleted (contracts/api.md "Sign in with Apple"). Token is the refresh token
+// sealed with d.Box; ClientID is the client it was issued to. Owner: core.
+type AppleRevokeArgs struct {
+	ClientID string `json:"client_id"`
+	Token    []byte `json:"token"`
+}
+
+func (AppleRevokeArgs) Kind() string { return "auth.apple_revoke" }
+
 // HelpDomainCheckArgs checks a help center custom domain: its DNS records, then its
 // certificate (contracts/teams.md "Help center addresses"). Owner: helpdesk.
 type HelpDomainCheckArgs struct {
@@ -468,7 +492,7 @@ type ImportUndoArgs struct {
 
 func (ImportUndoArgs) Kind() string { return "import.undo" }
 
-// ImportSweepArgs removes import credentials and files that are no longer needed
+// ImportSweepArgs removes import credentials, files and local copies that are no longer needed
 // (contracts/imports.md "Security"). Owner: helpdesk.
 type ImportSweepArgs struct{}
 
@@ -557,6 +581,7 @@ type CustomerPortalForgotArgs struct {
 	WorkspaceID uuid.UUID `json:"workspace_id"`
 	Slug        string    `json:"slug"`
 	Email       string    `json:"email"`
+	Locale      string    `json:"locale,omitempty"` // the page's language, for the email
 }
 
 func (CustomerPortalForgotArgs) Kind() string { return "helpdesk.customer_portal_forgot" }

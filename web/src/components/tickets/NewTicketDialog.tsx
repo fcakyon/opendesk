@@ -18,6 +18,7 @@ import { sortTeams, TeamDot } from "./teams";
 import { useNewTicket } from "./useNewTicket";
 import { pageOnlyCount } from "./newTicket";
 import { NewTicketCopies, NewTicketFrom, NewTicketKind, NewTicketSignature, NewTicketTo } from "./NewTicketFields";
+import { AttachButton, FileDrop, UploadChips } from "./detail/composerParts";
 
 export default function NewTicketDialog() {
   const { t: tr } = useTranslation("inbox");
@@ -78,7 +79,7 @@ export default function NewTicketDialog() {
       footer={
         <>
           {s.error && (
-            <p role="alert" className="mr-auto text-xs text-danger-fg animate-fade-in">
+            <p role="alert" className="me-auto text-xs text-danger-fg animate-fade-in">
               {s.error}
             </p>
           )}
@@ -93,7 +94,7 @@ export default function NewTicketDialog() {
     >
       <div className="flex flex-col gap-4">
         <NewTicketKind s={s} />
-        <div className="grid grid-cols-[1fr_240px] gap-3">
+        <div className="grid gap-3 sm:grid-cols-[1fr_240px]">
           <NewTicketTo s={s} />
           <NewTicketFrom s={s} />
         </div>
@@ -101,7 +102,10 @@ export default function NewTicketDialog() {
         <Field label={tr("newTicket.subject")}>
           {({ id }) => <TextInput id={id} value={draft.subject} onChange={(e) => set({ subject: e.target.value })} placeholder={s.chat ? tr("newTicket.subjectChat") : tr("newTicket.subjectPlaceholder")} />}
         </Field>
-        <div className="rounded-md border border-line transition-[border-color,box-shadow] duration-150 focus-within:border-fg-4 focus-within:shadow-[0_0_0_3px_var(--focus)]">
+        <FileDrop
+          onFiles={s.attach}
+          className="rounded-md border border-line transition-[border-color,box-shadow] duration-150 focus-within:border-fg-4 focus-within:shadow-[0_0_0_3px_var(--focus)]"
+        >
           <RichEditor
             value={draft.body}
             onChange={(body) => set({ body })}
@@ -109,9 +113,11 @@ export default function NewTicketDialog() {
             contentClassName="min-h-[160px]"
             onSubmit={() => s.submit()}
             afterContent={<NewTicketSignature s={s} />}
+            toolbarEnd={<AttachButton onFiles={s.attach} />}
           />
-        </div>
-        <div className="flex items-center gap-2">
+          <UploadChips uploads={s.uploads} onRemove={s.removeUpload} />
+        </FileDrop>
+        <div className="flex flex-wrap items-center gap-2">
           <Picker
             items={priorityOrder.map((p) => ({ value: p, label: priorityLabel(p), icon: <PriorityIcon priority={p} /> }))}
             value={draft.priority}
@@ -184,7 +190,7 @@ export default function NewTicketDialog() {
             }
           />
           {more > 0 && (
-            <Button size="sm" variant="ghost" icon={<Maximize2 className="size-3 text-fg-3" />} onClick={expand} className="ml-auto">
+            <Button size="sm" variant="ghost" icon={<Maximize2 className="size-3 text-fg-3" />} onClick={expand} className="ms-auto">
               {tr("newTicket.moreOnPage", { count: more })}
             </Button>
           )}

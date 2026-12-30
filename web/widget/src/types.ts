@@ -87,10 +87,28 @@ export type WidgetConfig = {
   intro?: string;
   /** false: a new chat opens empty, without the greeting and intro. */
   chat_welcome?: boolean;
+  /** false: no "Talk to a person" under the AI agent's replies. */
+  talk_to_person?: boolean;
   /** A language the widget always uses unless the page sets one; "" = the visitor's browser. */
   language?: string;
   /** The widget's brand: its name, and its colour (else the workspace brand colour). */
   brand?: { name: string; color: string | null };
+  /** The texts in other languages, by locale; `localized` shows the visitor's, field by field, else the defaults above. */
+  texts?: Record<string, WidgetTexts>;
+};
+
+/** A widget's own texts in one language; a field left out shows the default text. */
+export type WidgetTexts = {
+  greeting?: string;
+  intro?: string;
+  title?: string;
+  subtitle?: string;
+  launcher_label?: string;
+  offline_message?: string;
+  /** Replaces the default suggestions. */
+  suggestions?: string[];
+  /** Topic labels by topic id. */
+  topics?: Record<string, string>;
 };
 
 export type WidgetTopic = { id: string; label: string };

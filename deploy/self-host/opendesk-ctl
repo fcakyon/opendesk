@@ -142,7 +142,8 @@ cmd_logs() {
 
 # backup writes three things, and all three are needed to restore:
 #   db.dump       pg_dump custom format of the whole database
-#   data.tar.gz   the opendesk data volume (local attachments, NATS store)
+#   data.tar.gz   the opendesk data volume (local attachments, NATS store), without
+#                 imports/, which a running import keeps only to resume from
 #   env           the .env, which holds CREDENTIALS_KEY. Without it (or that key
 #                 in CREDENTIALS_KEY_PREVIOUS) every stored mailbox credential in
 #                 db.dump is unreadable.
@@ -161,7 +162,11 @@ backup_to() {
     info "Copying the data volume"
     cid=$(compose ps -aq opendesk)
     [ -n "$cid" ] || die "the opendesk container does not exist; start it first"
-    dockerc cp "$cid":/data - | gzip >"$dest/data.tar.gz"
+    # Postgres's image is already here and has tar.
+    image=$(dockerc inspect -f '{{.Config.Image}}' "$(compose ps -aq postgres)")
+    dockerc run --rm --network none --user 0 --volumes-from "$cid:ro" --entrypoint tar "$image" \
+        -cf - --exclude=data/imports -C / data | gzip >"$dest/data.tar.gz"
+    [ "$(gunzip -c "$dest/data.tar.gz" 2>/dev/null | head -c 1 | wc -c)" -gt 0 ] || die "the data volume could not be copied"
     (umask 077; cp "$DIR/.env" "$dest/env")
     env_get OPENDESK_VERSION >"$dest/VERSION"
     (cd "$dest" && for f in db.dump data.tar.gz env VERSION; do printf '%s  %s\n' "$(sha256 "$f")" "$f"; done) >"$dest/SHA256SUMS"

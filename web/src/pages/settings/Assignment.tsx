@@ -14,6 +14,7 @@ import { IconTile, ListSkeleton, RolePill, SummaryStrip } from "@/components/set
 import { MotionList, MotionRow } from "@/components/settings2/motion";
 import { SettingsEmpty } from "@/components/settings2/SettingsEmpty";
 import { Stepper } from "@/components/settings2/Stepper";
+import { MultiPick, useTagItems } from "@/components/settings2/pickers";
 import { Avatar } from "@/components/ui/avatar";
 import { TagChip } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -118,7 +119,15 @@ export default function Assignment() {
 
       <Section title={t("assignment.notifyTitle")} description={t("assignment.notifyHint")}>
         {a ? (
-          <NotifyRow value={a.new_ticket_notify ?? "auto"} disabled={!canEdit} onChange={(new_ticket_notify) => write.mutate({ new_ticket_notify })} />
+          <>
+            <NotifyRow value={a.new_ticket_notify ?? "auto"} disabled={!canEdit} onChange={(new_ticket_notify) => write.mutate({ new_ticket_notify })} />
+            {a.new_ticket_notify !== "off" && (
+              <>
+                <HoldRow seconds={a.new_ticket_notify_delay ?? 0} disabled={!canEdit} onChange={(new_ticket_notify_delay) => write.mutate({ new_ticket_notify_delay })} />
+                <QuietLabelsRow labels={a.new_ticket_quiet_labels ?? []} disabled={!canEdit} onChange={(new_ticket_quiet_labels) => write.mutate({ new_ticket_quiet_labels })} />
+              </>
+            )}
+          </>
         ) : (
           <div className="py-4">
             <Skeleton className="h-5 w-1/2" />
@@ -134,6 +143,23 @@ export default function Assignment() {
               checked={a.followup_keeps_assignee}
               disabled={!canEdit}
               onCheckedChange={(followup_keeps_assignee) => write.mutate({ followup_keeps_assignee })}
+            />
+          </Row>
+        ) : (
+          <div className="py-4">
+            <Skeleton className="h-5 w-1/2" />
+          </div>
+        )}
+      </Section>
+
+      <Section title={t("assignment.alertQuotesTitle")} description={t("assignment.alertQuotesHint")}>
+        {a ? (
+          <Row label={t("assignment.alertQuotes.label")} description={t(a.alert_quotes_message ? "assignment.alertQuotes.on" : "assignment.alertQuotes.off")}>
+            <Switch
+              aria-label={t("assignment.alertQuotes.label")}
+              checked={!!a.alert_quotes_message}
+              disabled={!canEdit}
+              onCheckedChange={(alert_quotes_message) => write.mutate({ alert_quotes_message })}
             />
           </Row>
         ) : (
@@ -239,7 +265,7 @@ export function ModeChoice({ value, onChange, disabled }: { value: AssignMode; o
               }
             }}
             className={cn(
-              "group relative flex items-start gap-3 rounded-md p-3 text-left outline-none transition-colors duration-150",
+              "group relative flex items-start gap-3 rounded-md p-3 text-start outline-none transition-colors duration-150",
               "focus-visible:ring-2 focus-visible:ring-focus/30 disabled:cursor-default",
               !on && "enabled:hover:bg-sunken",
             )}
@@ -542,7 +568,7 @@ function TeamGroups({ assignable, canEdit, mode, skills }: { assignable: Member[
               </Link>
               {team.private && <Lock className="size-3 text-fg-4" aria-label={t("common.private")} />}
               <span className="text-[11.5px] text-fg-4">{t("list.membersCount", { count: people.length })}</span>
-              <span className={cn("ml-auto inline-flex items-center gap-1 text-[11.5px]", team.assign_mode ? tone[modeTone[tm]].text : "text-fg-3")}>
+              <span className={cn("ms-auto inline-flex items-center gap-1 text-[11.5px]", team.assign_mode ? tone[modeTone[tm]].text : "text-fg-3")}>
                 <span className="flex [&_svg]:size-3">{modeIcon[tm]}</span>
                 {ti(`assignment.modes.${tm}.label`)}
                 {!team.assign_mode && <span className="text-fg-4">{t("scoped.default")}</span>}
@@ -595,6 +621,54 @@ function NotifyRow({ value, onChange, disabled }: { value: NewTicketNotify; onCh
         value={value}
         onChange={onChange}
         options={NEW_TICKET_NOTIFY.map((v) => ({ value: v, label: t(`assignment.notify.options.${v}.label`), icon: <span className="flex text-fg-3">{notifyIcon[v]}</span> }))}
+      />
+    </Row>
+  );
+}
+
+/** The waits offered for settings.new_ticket_notify_delay, in seconds (the API takes 0..900). */
+export const HOLD_SECONDS = [0, 30, 60, 120, 300, 600, 900] as const;
+type HoldStep = (typeof HOLD_SECONDS)[number];
+const isHoldStep = (v: number): v is HoldStep => (HOLD_SECONDS as readonly number[]).includes(v);
+
+/** How long a new ticket waits before it is announced, so mail sorting acts first (settings.new_ticket_notify_delay). */
+function HoldRow({ seconds, onChange, disabled }: { seconds: number; onChange: (s: number) => void; disabled?: boolean }) {
+  const { t } = useTranslation("settingsInbox");
+  // A wait set through the API that is not one of the offered steps still shows as itself.
+  const values: number[] = isHoldStep(seconds) ? [...HOLD_SECONDS] : [...HOLD_SECONDS, seconds].sort((x, y) => x - y);
+  return (
+    <Row label={t("assignment.hold.label")} description={t("assignment.hold.hint")}>
+      <Select
+        size="sm"
+        className="w-[200px]"
+        aria-label={t("assignment.hold.label")}
+        disabled={disabled}
+        value={String(seconds)}
+        onChange={(v) => onChange(Number(v))}
+        options={values.map((v) => ({
+          value: String(v),
+          label: isHoldStep(v) ? t(`assignment.hold.options.${v}`) : t("assignment.hold.custom", { seconds: v }),
+        }))}
+      />
+    </Row>
+  );
+}
+
+/** Labels that keep a new ticket from being announced (settings.new_ticket_quiet_labels). */
+function QuietLabelsRow({ labels, onChange, disabled }: { labels: string[]; onChange: (l: string[]) => void; disabled?: boolean }) {
+  const { t } = useTranslation("settingsInbox");
+  const tags = useTagItems();
+  // A quiet label with no matching label in the workspace yet still shows, so it can be removed.
+  const items = [...tags, ...labels.filter((l) => !tags.some((i) => i.value.toLowerCase() === l.toLowerCase())).map((l) => ({ value: l, label: l }))];
+  return (
+    <Row label={t("assignment.quiet.label")} description={t("assignment.quiet.hint")}>
+      <MultiPick
+        items={items}
+        values={labels}
+        onChange={onChange}
+        placeholder={t("assignment.quiet.placeholder")}
+        disabled={disabled}
+        className="w-[200px]"
       />
     </Row>
   );
@@ -680,7 +754,7 @@ function MemberLoad({ m, canEdit, skills }: { m: Member; canEdit: boolean; skill
               <button
                 type="button"
                 aria-label={t("assignment.member.setAvailability", { name: m.user.name })}
-                className="-ml-1.5 inline-flex h-7 items-center rounded-md px-1.5 transition-colors hover:bg-hover"
+                className="-ms-1.5 inline-flex h-7 items-center rounded-md px-1.5 transition-colors hover:bg-hover"
               >
                 {status}
               </button>

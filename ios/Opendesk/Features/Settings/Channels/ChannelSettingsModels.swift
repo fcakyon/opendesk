@@ -566,6 +566,7 @@ struct PhoneConnection: Hashable, Sendable, Identifiable, Decodable {
     var healthCode: String
     var healthDetail: String
     var reuseDays: Int
+    var outboundTickets: String
     var assignAnswered: Bool
     var insightCards: Bool
     var lastEventAt: Date?
@@ -583,6 +584,7 @@ struct PhoneConnection: Hashable, Sendable, Identifiable, Decodable {
         healthCode = c.or("health_code", "")
         healthDetail = c.or("health_detail", "")
         reuseDays = c.or("reuse_days", 7)
+        outboundTickets = c.or("outbound_tickets", "new")
         assignAnswered = c.or("assign_answered", false)
         insightCards = c.or("insight_cards", false)
         lastEventAt = c.opt("last_event_at")
@@ -1157,6 +1159,7 @@ struct WidgetSettings: Hashable, Sendable, Decodable {
     var greeting = ""
     var intro = ""
     var chatWelcome = true
+    var talkToPerson = true
     var requireEmail = false
     var allowedOrigins: [String] = []
     var color = ""
@@ -1188,6 +1191,7 @@ struct WidgetSettings: Hashable, Sendable, Decodable {
         greeting = c.or("greeting", "")
         intro = c.or("intro", "")
         chatWelcome = c.or("chat_welcome", true)
+        talkToPerson = c.or("talk_to_person", true)
         requireEmail = c.or("require_email", false)
         allowedOrigins = c.or("allowed_origins", [String]())
         color = c.or("color", "")
@@ -1215,6 +1219,7 @@ struct WidgetSettings: Hashable, Sendable, Decodable {
     var json: ChannelBody {
         [
             "enabled": .bool(enabled), "greeting": .string(greeting), "intro": .string(intro), "chat_welcome": .bool(chatWelcome),
+            "talk_to_person": .bool(talkToPerson),
             "require_email": .bool(requireEmail), "allowed_origins": .chStrings(allowedOrigins), "color": .string(color),
             "theme": .string(theme), "position": .string(position), "offset_x": .chInt(offsetX), "offset_y": .chInt(offsetY),
             "launcher": .string(launcher), "launcher_label": .string(launcherLabel), "radius": .string(radius),

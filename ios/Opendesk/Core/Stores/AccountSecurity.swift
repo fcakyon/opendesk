@@ -16,6 +16,35 @@ extension AccountStore {
         await loadSessions()
     }
 
+    // MARK: Sign-in email
+
+    /// `GET /v1/me/email`: the address now, and a new one waiting for its link to be opened.
+    func loadEmailChange() async {
+        guard let api, let change: EmailChange = try? await api.get("v1/me/email", workspace: .none) else { return }
+        emailChange = change
+        // The link was opened since: the account has the new address.
+        if change.email != session?.user?.email { try? await session?.loadMe() }
+    }
+
+    /// `POST /v1/me/email`: sends a link to the new address. The account moves to it when the link is opened.
+    func changeEmail(to email: String, password: String, code: String) async throws {
+        guard let api else { return }
+        struct Body: Encodable, Sendable {
+            let email: String
+            let password: String?
+            let code: String?
+        }
+        let body = Body(email: email, password: password.isEmpty ? nil : password, code: code.isEmpty ? nil : Self.cleanCode(code))
+        emailChange = try await api.post("v1/me/email", body: body, workspace: .none)
+    }
+
+    func cancelEmailChange() async throws {
+        guard let api else { return }
+        try await api.delete("v1/me/email", workspace: .none)
+        emailChange?.pendingEmail = nil
+        emailChange?.expiresAt = nil
+    }
+
     // MARK: Two-factor
 
     /// `POST /v1/auth/totp/setup`: a new secret, not active until a code confirms it.
@@ -87,6 +116,26 @@ extension AccountStore {
         guard let api else { return }
         try await api.delete("v1/me/passkeys/\(passkey.id)", workspace: .none)
         passkeys.removeAll { $0.id == passkey.id }
+    }
+
+    // MARK: Linked sign-ins
+
+    func loadIdentities() async {
+        guard let api else { return }
+        do {
+            identities = try await api.get("v1/me/identities", workspace: .none)
+            identitiesError = nil
+        } catch {
+            if !error.isCancellation { identitiesError = error.userMessage }
+        }
+        identitiesLoaded = true
+    }
+
+    /// Unlinks a provider; for Apple the server also ends the app's access to the Apple ID.
+    func unlinkIdentity(_ identity: LinkedSignIn) async throws {
+        guard let api else { return }
+        try await api.delete("v1/me/identities/\(identity.id)", workspace: .none)
+        identities.removeAll { $0.id == identity.id }
     }
 
     // MARK: Sessions

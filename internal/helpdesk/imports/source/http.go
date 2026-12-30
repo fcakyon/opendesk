@@ -25,7 +25,24 @@ type Options struct {
 	HTTP *http.Client
 	// Files is the client for attachment downloads; nil is a guarded client.
 	Files *http.Client
+	// Copy, when its Dir is set, is where the source may keep a copy of what it read, so a
+	// resumed run need not ask the source again. The import service sets it for an import's
+	// first run and deletes it when the import ends. Sources may ignore it.
+	Copy LocalCopy
 }
+
+// LocalCopy is where a source may keep what it read.
+type LocalCopy struct {
+	Dir string
+	// Limit is the most the copy holds, in bytes.
+	Limit int64
+	// Failed is told once why nothing more is saved: ErrCopyFull, or what the disk said.
+	// The source reads on without saving.
+	Failed func(error)
+}
+
+// ErrCopyFull is a local copy that reached its limit.
+var ErrCopyFull = errors.New("the local copy reached its size limit")
 
 // Factory builds a source from its credentials. It checks their shape only; Check signs in.
 type Factory func(c Credentials, o Options) (Source, error)

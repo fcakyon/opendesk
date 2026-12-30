@@ -21,6 +21,7 @@ import (
 // One-time token purposes (one_time_tokens.purpose).
 const (
 	ottVerifyEmail = "verify_email"
+	ottChangeEmail = "change_email"
 	ottReset       = "reset_password"
 	ottOAuthLogin  = "oauth_login"
 	ottOAuthLink   = "oauth_link"
@@ -114,6 +115,8 @@ func providerDetail(provider string) string {
 		return "Sign in with Microsoft"
 	case "github":
 		return "Sign in with GitHub"
+	case "apple":
+		return "Sign in with Apple"
 	case "":
 		return ""
 	}

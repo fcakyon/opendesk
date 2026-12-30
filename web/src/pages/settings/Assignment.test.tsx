@@ -126,6 +126,44 @@ describe("assignment skill catalog", () => {
     }
   });
 
+  it("shows the new ticket wait and quiet labels while new tickets notify, and hides them when off", async () => {
+    const before = { ...ws.workspace.settings };
+    try {
+      ws.workspace.settings = { ...ws.workspace.settings, new_ticket_notify: "auto", new_ticket_notify_delay: 120, new_ticket_quiet_labels: ["Likely spam"] };
+      await mount();
+      const hold = () => el.querySelector('[aria-label="Wait before notifying"]');
+      for (let i = 0; i < 50 && !hold(); i++) await settle();
+      expect(hold()?.textContent).toContain("2 minutes");
+      expect(el.textContent).toContain("Quiet labels");
+      expect(el.textContent).toContain("Likely spam");
+
+      const off = await call("PATCH", "/v1/assignment", { new_ticket_notify: "off" });
+      expect(off.status).toBe(200);
+      act(() => root.unmount());
+      root = createRoot(el);
+      await mount();
+      expect(el.textContent).toContain("Notify about new unassigned tickets");
+      expect(hold()).toBeNull();
+      expect(el.textContent).not.toContain("Quiet labels");
+    } finally {
+      ws.workspace.settings = before;
+    }
+  });
+
+  it("sets the new ticket wait and quiet labels through the mock API, within bounds", async () => {
+    const before = { ...ws.workspace.settings };
+    try {
+      const ok = await call("PATCH", "/v1/assignment", { new_ticket_notify_delay: 300, new_ticket_quiet_labels: [" Likely spam ", "likely SPAM", "", "Newsletter"] });
+      expect(ok.status).toBe(200);
+      expect(ok.body.new_ticket_notify_delay).toBe(300);
+      expect(ok.body.new_ticket_quiet_labels).toEqual(["Likely spam", "Newsletter"]);
+      expect((await call("PATCH", "/v1/assignment", { new_ticket_notify_delay: 901 })).status).toBe(422);
+      expect((await call("PATCH", "/v1/assignment", { new_ticket_quiet_labels: Array.from({ length: 21 }, (_, i) => `L${i}`) })).status).toBe(422);
+    } finally {
+      ws.workspace.settings = before;
+    }
+  });
+
   it("creates a skill and assigns it to eligible teammates through the mock API", async () => {
     ws.skills = [];
     const created = await call("POST", "/v1/skills", { name: "  Billing   support " });

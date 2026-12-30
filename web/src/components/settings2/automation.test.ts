@@ -5,7 +5,13 @@ import {
   actionNeedsValue,
   aiActions,
   callFields,
+  cleanSubject,
+  durationFields,
+  durationHours,
+  durationOpLabel,
+  durationParts,
   fieldLabel,
+  hasWaitCondition,
   isPhraseOp,
   mergeWindows,
   newAction,
@@ -13,8 +19,11 @@ import {
   opLabel,
   opsFor,
   phrases,
+  senderDomain,
   sentimentLabel,
+  ticketSender,
   triggerLabel,
+  validDuration,
   validMergeWindow,
   validPhrases,
 } from "./automation";
@@ -27,6 +36,35 @@ describe("call conditions", () => {
     expect(callFields.has("subject")).toBe(false);
     expect(opsFor("call_outcome")).toEqual(["equals", "not_equals"]);
     expect(opsFor("call_line")).toEqual(["equals", "not_equals", "contains", "not_contains"]);
+  });
+});
+
+describe("time conditions", () => {
+  it("labels the time trigger and durations, compared with more or less than", () => {
+    expect(triggerLabel.time).toBe("Time passes");
+    expect(fieldLabel.hours_since_update).toBe("Time since last update");
+    expect(durationFields.has("hours_since_agent_reply")).toBe(true);
+    expect(durationFields.has("status")).toBe(false);
+    expect(opsFor("hours_since_status")).toEqual(["gt", "lt"]);
+    expect(durationOpLabel.gt).toBe("is more than");
+  });
+
+  it("stores whole hours from 1 to a year, shown in days when they are whole days", () => {
+    expect(validDuration("72")).toBe(true);
+    expect(validDuration("0")).toBe(false);
+    expect(validDuration("8761")).toBe(false);
+    expect(validDuration("1.5")).toBe(false);
+    expect(durationParts("72")).toEqual({ n: "3", unit: "days" });
+    expect(durationParts("36")).toEqual({ n: "36", unit: "hours" });
+    expect(durationHours("3", "days")).toBe("72");
+    expect(durationHours("5", "hours")).toBe("5");
+    expect(durationHours("", "days")).toBe("");
+  });
+
+  it("needs a more than duration on a time automation", () => {
+    expect(hasWaitCondition([{ field: "status", op: "equals" }, { field: "hours_since_update", op: "gt" }])).toBe(true);
+    expect(hasWaitCondition([{ field: "hours_since_update", op: "lt" }])).toBe(false);
+    expect(hasWaitCondition([])).toBe(false);
   });
 });
 
@@ -117,11 +155,45 @@ describe("merge into the contact's open ticket", () => {
     for (const t of ["ticket_created", "customer_replied", "agent_replied", "ticket_updated", "call_ended"] as const) expect(actionFitsTrigger("send_webhook", t)).toBe(true);
   });
 
+  it("forwards the email on every trigger, with its files by default and the note optional", () => {
+    expect(actionLabel.forward_email).toBe("Forward the email to");
+    expect(newAction("forward_email")).toEqual({ type: "forward_email", value: "", to: [], include_attachments: true });
+    expect(actionNeedsValue("forward_email")).toBe(false);
+    expect(aiActions.has("forward_email")).toBe(false);
+    for (const t of ["ticket_created", "customer_replied", "agent_replied", "ticket_updated", "call_ended"] as const) expect(actionFitsTrigger("forward_email", t)).toBe(true);
+  });
+
   it("takes a window of 1 to 30 whole days, and offers one saved outside the choices", () => {
     for (const v of ["1", "7", "30"]) expect(validMergeWindow(v)).toBe(true);
     for (const v of ["", "0", "31", "1.5", "-2", " 7"]) expect(validMergeWindow(v)).toBe(false);
     expect(mergeWindows("7")).toEqual([1, 2, 3, 7, 14, 30]);
     expect(mergeWindows("10")).toEqual([1, 2, 3, 7, 10, 14, 30]);
     expect(mergeWindows("99")).toEqual([1, 2, 3, 7, 14, 30]);
+  });
+});
+
+describe("mail like a ticket's", () => {
+  const msg = (direction: "inbound" | "outbound", from_email: string, kind: "reply" | "note" = "reply") => ({ kind, direction, from_email });
+
+  it("takes the sender of the first customer message, else the contact's address", () => {
+    const thread = [msg("outbound", "help@ours.test"), msg("inbound", "", "note"), msg("inbound", " Pat@Example.com "), msg("inbound", "other@example.com")];
+    expect(ticketSender(thread, "contact@example.com")).toBe("pat@example.com");
+    expect(ticketSender([msg("inbound", "")], "Visitor@Example.com")).toBe("visitor@example.com");
+    expect(ticketSender([msg("outbound", "help@ours.test")], null)).toBe("");
+  });
+
+  it("matches a whole domain with its @, and nothing for an address without one", () => {
+    expect(senderDomain("pat@Mail.Example.com")).toBe("@mail.example.com");
+    expect(senderDomain("pat")).toBe("");
+    expect(senderDomain("pat@")).toBe("");
+  });
+
+  it("matches a subject without the reply and forward prefixes it picked up, keeping tags like [EXT]", () => {
+    expect(cleanSubject("Re: Fwd: Invoice 42")).toBe("Invoice 42");
+    expect(cleanSubject("  RE[2]: fw:  AW: WG:Invoice  ")).toBe("Invoice");
+    expect(cleanSubject("[EXT] Re: Invoice")).toBe("[EXT] Re: Invoice");
+    expect(cleanSubject("Review: Q3 plan")).toBe("Review: Q3 plan");
+    expect(cleanSubject("Re:")).toBe("");
+    expect(cleanSubject("x".repeat(600))).toHaveLength(500);
   });
 });

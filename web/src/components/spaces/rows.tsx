@@ -6,7 +6,7 @@
 // everywhere row (assigned to me, all mail) spans every workspace and opens its list.
 
 import { Link, useRouterState, type NavigateOptions } from "@tanstack/react-router";
-import { BarChart3, BookOpen, CircleCheck, CircleDashed, Clock, FileText, Inbox, Layers, Lock, Mails, NotebookText, ShieldAlert, User, UserCheck, Users } from "lucide-react";
+import { AlarmClock, BarChart3, BookOpen, CircleCheck, CircleDashed, Clock, FileText, Inbox, Layers, Lock, Mails, NotebookText, ShieldAlert, User, UserCheck, Users } from "lucide-react";
 import { forwardRef, type ReactElement, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { ActivePill, Count, givesWay, Label, markOpener, NavTip, rowActive, rowBase, rowIdle, rowShape, useOpener, WaitingBadge } from "@/app/sidebarParts";
@@ -115,7 +115,7 @@ export type RowModel = {
   /** The rail's dot: unread mail, or a count above zero. */
   railDot?: "unread" | "count";
   locked?: boolean;
-  /** Beside the label, before the numbers (an account's Away and addresses pills). */
+  /** Beside the label, before the numbers (an account's Away badge and address indicator). */
   tag?: ReactNode;
 };
 
@@ -126,6 +126,7 @@ export const ticketFolderIcons: Record<FolderId, ReactNode> = {
   pending: <Clock />,
   solved: <CircleCheck />,
   spam: <ShieldAlert />,
+  snoozed: <AlarmClock />,
   all: <Layers />,
 };
 
@@ -209,7 +210,7 @@ export type RowContext = {
  */
 export function buildEverywhereRow(list: string, labels: RowLabels, overview: WorkspaceOverview[]): RowModel | null {
   if (!isEverywhereList(list)) return null;
-  const live = overview.filter((o) => !o.suspended);
+  const live = overview.filter((o) => !o.suspended && !o.two_factor_required);
   const sum = (f: (o: WorkspaceOverview) => number | undefined) => (overview.length ? live.reduce((n, o) => n + (f(o) ?? 0), 0) : undefined);
   return {
     key: `everywhere:${list}`,
@@ -330,13 +331,13 @@ export function buildRow(item: { kind: string; id: string }, d: WorkspaceData, c
       const nums =
         box === "inbox"
           ? allInboxNumbers(shownAccounts, d.folders, d.mailCounts)
-          : box === "shared" || box === "assigned" || box === "mentions"
+          : box === "shared" || box === "assigned" || box === "mentions" || box === "drafts"
             ? listBoxNumbers(box, d.mailCounts)
             : isTabBox(box)
               ? boxTabNumbers(box, accounts, d.folders, d.mailCounts, true)
               : {};
-      // Inbox, Unread, Shared, Assigned and Mentions show their count before anyone chooses; the other boxes nothing.
-      const fallback = box === "inbox" || box === "shared" || box === "assigned" || box === "mentions" || box === "unread" ? undefined : "none";
+      // Inbox, Unread, Shared, Assigned, Mentions and Drafts show their count before anyone chooses; the other boxes nothing.
+      const fallback = box === "inbox" || box === "shared" || box === "assigned" || box === "mentions" || box === "drafts" || box === "unread" ? undefined : "none";
       return {
         key,
         label: box === "inbox" ? ctx.labels.allInboxes : ctx.labels.box(box),
@@ -596,7 +597,7 @@ export function NavItemRow({
       active={model.active}
       away={place ? givesWay(who, target, place) : false}
       onClick={place ? () => markOpener(target, place) : undefined}
-      className={cn(rowBase, rowShape(rail), rowIdle, nested && "pl-[22px]")}
+      className={cn(rowBase, rowShape(rail), rowIdle, nested && "ps-[22px]")}
       label={rail ? name : undefined}
       title={rail ? undefined : (model.title ?? (label ? model.label : undefined))}
     >
@@ -614,7 +615,7 @@ export function NavItemRow({
           {mark && !rail && <span className="flex shrink-0">{mark}</span>}
           <WaitingBadge n={model.waiting ?? 0} rail={rail} />
           <Count n={count} rail={rail} />
-          {dot && <span className="absolute right-1 top-1 size-1.5 rounded-full bg-fg ring-2 ring-chrome" />}
+          {dot && <span className="absolute end-1 top-1 size-1.5 rounded-full bg-fg ring-2 ring-chrome" />}
         </>
       )}
     </RowAnchor>

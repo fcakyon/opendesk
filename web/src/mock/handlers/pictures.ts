@@ -90,7 +90,10 @@ function assignment(ws: WsData): Assignment {
     rules: ws.routing.rules,
     auto_away_minutes: ws.routing.autoAwayMinutes,
     new_ticket_notify: notify && NEW_TICKET_NOTIFY.includes(notify) ? notify : "auto",
+    new_ticket_notify_delay: ws.workspace.settings.new_ticket_notify_delay ?? 0,
+    new_ticket_quiet_labels: ws.workspace.settings.new_ticket_quiet_labels ?? [],
     followup_keeps_assignee: ws.workspace.settings.followup_keeps_assignee ?? false,
+    alert_quotes_message: ws.workspace.settings.alert_quotes_message ?? false,
     chat_mode: ws.workspace.settings.chat_assign ?? "none",
     chat_skill_id: ws.workspace.settings.chat_assign_skill_id ?? null,
   };
@@ -358,9 +361,26 @@ export function registerPictures() {
       if (!NEW_TICKET_NOTIFY.includes(b.new_ticket_notify as NewTicketNotify)) throw invalid("new_ticket_notify must be auto, everyone, leads or off");
       ctx.ws.workspace.settings = { ...ctx.ws.workspace.settings, new_ticket_notify: b.new_ticket_notify as NewTicketNotify };
     }
+    if ("new_ticket_notify_delay" in b) {
+      const v = b.new_ticket_notify_delay;
+      if (typeof v !== "number" || !Number.isInteger(v) || v < 0 || v > 900) throw invalid("new_ticket_notify_delay must be 0..900");
+      ctx.ws.workspace.settings = { ...ctx.ws.workspace.settings, new_ticket_notify_delay: v };
+    }
+    if ("new_ticket_quiet_labels" in b) {
+      const v = b.new_ticket_quiet_labels;
+      if (!Array.isArray(v) || v.some((x) => typeof x !== "string")) throw invalid("new_ticket_quiet_labels must be a list of labels");
+      const seen = new Set<string>();
+      const labels = v.map((x: string) => x.trim()).filter((x: string) => x && !seen.has(x.toLowerCase()) && seen.add(x.toLowerCase()));
+      if (labels.length > 20) throw invalid("new_ticket_quiet_labels holds at most 20 labels");
+      ctx.ws.workspace.settings = { ...ctx.ws.workspace.settings, new_ticket_quiet_labels: labels };
+    }
     if ("followup_keeps_assignee" in b) {
       if (typeof b.followup_keeps_assignee !== "boolean") throw invalid("followup_keeps_assignee must be true or false");
       ctx.ws.workspace.settings = { ...ctx.ws.workspace.settings, followup_keeps_assignee: b.followup_keeps_assignee };
+    }
+    if ("alert_quotes_message" in b) {
+      if (typeof b.alert_quotes_message !== "boolean") throw invalid("alert_quotes_message must be true or false");
+      ctx.ws.workspace.settings = { ...ctx.ws.workspace.settings, alert_quotes_message: b.alert_quotes_message };
     }
     if ("chat_mode" in b) {
       if (!MODES.includes(b.chat_mode as AssignMode)) throw invalid("chat_mode must be none, round_robin or load_balanced");

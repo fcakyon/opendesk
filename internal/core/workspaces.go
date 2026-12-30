@@ -55,12 +55,14 @@ type CoreWorkspaceSettings struct {
 	CollabReplyTo         *string   `json:"collab_ticket_reply_to,omitempty" enum:"address,mailbox" doc:"Where answers to a reply sent from a member's own address go when it names no Reply-To: the address's own reply-to (else the address), or the ticket's reply address. Default address"`
 	UndoSendSeconds       *int      `json:"undo_send_seconds,omitempty" enum:"0,5,10,20,30" doc:"Seconds the app holds an agent's reply on an email (or any other non-chat) ticket, with a way to take it back or make it a note, before sending it. Default 5; 0 sends at once"`
 	UndoSendChatSecs      *int      `json:"undo_send_chat_seconds,omitempty" enum:"0,5,10,20,30" doc:"The same for replies on chat tickets. Default 0: a chat reply goes at once"`
+	ChatWaitingAlerts     *string   `json:"chat_waiting_alerts,omitempty" enum:"all,except_handoffs,off" doc:"Which chats show the team live waiting alerts and timers. Defaults to all. Assignment and ticket notifications stay the same."`
 	SendAndFinish         *bool     `json:"send_and_finish_button,omitempty" doc:"Show a button that sends and solves, using the workspace's finish label next to Send in the reply composer, instead of only in its menu. Default false"`
 	AgentOnlineTime       *bool     `json:"agent_online_time,omitempty" doc:"Record each member's online time from the app's heartbeats and show it in the agents report. Default true; false records none, deletes what was recorded, and the report shows none"`
 	ReportsTeamMembers    *bool     `json:"reports_team_members,omitempty" doc:"In the reports, a team is its people: its figures also count the tickets assigned to its leads and members, and the agents report lists them alone, each with all their work. Default false: a team's figures count the tickets routed to it"`
-	TicketNumberInSubject *bool     `json:"ticket_number_in_subject,omitempty" doc:"Put the ticket number as [#n] in the subjects of emails sent to customers. Default true; false sends subjects without it, and replies are matched to their ticket by their headers. An email that starts a ticket's conversation keeps it when the mailbox sends through Microsoft, Amazon SES or a Gmail connection that cannot read back the Message-ID it went out with, so the answer always finds its ticket. The number stays in the app, the API and the {{ticket.number}} variable"`
+	TicketNumberInSubject *bool     `json:"ticket_number_in_subject,omitempty" doc:"Put the ticket number as [#n] in the subjects of emails sent to customers. Default true; false sends subjects without it, and replies are matched to their ticket by their headers. An email that starts a ticket's conversation keeps it when the mailbox sends through Microsoft, Amazon SES, Mailkube or a Gmail connection that cannot read back the Message-ID it went out with, so the answer always finds its ticket. The number stays in the app, the API and the {{ticket.number}} variable"`
 	NoteRequiredStatuses  *[]string `json:"note_required_statuses,omitempty" maxItems:"4" doc:"Statuses (pending, on_hold, solved, closed) a person or an API key can set only with a note saying why: the change comes with note, or as a note or reply that carries the status. Default none. Automations, merges and system jobs are not held to it"`
 	SeverityEnabled       *bool     `json:"severity_enabled,omitempty" doc:"Tickets have a severity beside their priority. Default true; false leaves severity out of the app (ticket, lists, filters, views, bulk actions, automations, reports) and AI never sets or proposes one. The API still reads and writes it, and tickets keep theirs"`
+	SnoozeHides           *bool     `json:"snooze_hides,omitempty" doc:"A snoozed ticket leaves the ticket lists and their counts until it wakes, as in Gmail: GET /v1/tickets leaves it out unless the request asks with snoozed=true or snoozed=any, or searches with q. The app lists snoozed tickets in a Snoozed folder. Default false: a snoozed ticket stays in every list as on hold"`
 	// SnoozePresets are the times the snooze menu offers on tickets and in Mail, in order, besides a date picked by hand.
 	SnoozePresets *[]SnoozePreset `json:"snooze_presets,omitempty" maxItems:"8" doc:"The times the snooze menu offers on tickets and in Mail (Snooze and Send and snooze), in order, on each agent's own clock. Empty (the default): in 1 hour, in 4 hours, tomorrow at 09:00 and next week (Monday) at 09:00"`
 	// StatusLabels and PriorityLabels rename and recolour the fixed values for display only;
@@ -126,7 +128,10 @@ type CoreWorkspace struct {
 	AvatarURL          domain.Avatar         `json:"avatar_url" doc:"Workspace logo"`
 	AvatarSource       *string               `json:"avatar_source" enum:"upload"`
 	Images             WorkspaceImages       `json:"images"`
-	CreatedAt          time.Time             `json:"created_at"`
+	// RequireTwoFactor: members reach the workspace only once their account has TOTP or a
+	// passkey (PATCH /v1/workspace/security).
+	RequireTwoFactor bool      `json:"require_two_factor"`
+	CreatedAt        time.Time `json:"created_at"`
 }
 
 // WorkspaceImages are the brand pictures besides the logo.
@@ -143,6 +148,9 @@ type CoreMembership struct {
 	// Suspended: an instance admin suspended the workspace; its routes answer
 	// 403 workspace_suspended until it is restored (contracts/admin.md).
 	Suspended bool `json:"suspended"`
+	// TwoFactorRequired: the workspace requires two-factor authentication and the user has
+	// none yet; its routes answer 403 two_factor_required until they set it up.
+	TwoFactorRequired bool `json:"two_factor_required"`
 }
 
 // workspaceCols reads the widget key and the help center and widget pictures from the
@@ -151,7 +159,7 @@ const workspaceCols = `w.id, w.name, w.slug,
 	COALESCE((SELECT g.key FROM widgets g WHERE g.id = (` + primaryWidget + `)), w.widget_key),
 	w.settings, w.avatar_url, w.brand_images, w.created_at,
 	COALESCE((SELECT b.images FROM brands b WHERE b.workspace_id = w.id AND b.is_default), '{}'),
-	COALESCE((SELECT g.images FROM widgets g WHERE g.id = (` + primaryWidget + `)), '{}')`
+	COALESCE((SELECT g.images FROM widgets g WHERE g.id = (` + primaryWidget + `)), '{}'), w.require_two_factor`
 
 // primaryWidget is brands.PrimaryWidgetSQL for the workspace aliased w.
 const primaryWidget = `SELECT g.id FROM widgets g JOIN brands b ON b.id = g.brand_id AND b.is_default
@@ -161,7 +169,7 @@ func scanWorkspace(row pgx.Row, extra ...any) (CoreWorkspace, error) {
 	var w CoreWorkspace
 	var raw []byte
 	var ws, brand, widget map[string]string
-	err := row.Scan(append([]any{&w.ID, &w.Name, &w.Slug, &w.WidgetKey, &raw, &w.AvatarURL, &ws, &w.CreatedAt, &brand, &widget}, extra...)...)
+	err := row.Scan(append([]any{&w.ID, &w.Name, &w.Slug, &w.WidgetKey, &raw, &w.AvatarURL, &ws, &w.CreatedAt, &brand, &widget, &w.RequireTwoFactor}, extra...)...)
 	if err != nil {
 		return w, err
 	}
@@ -220,14 +228,15 @@ func (s *svc) applyEffectiveMail(ctx context.Context, q db.Querier, w *CoreWorks
 }
 
 func (s *svc) loadMemberships(ctx context.Context, q db.Querier, uid uuid.UUID) ([]CoreMembership, error) {
-	rows, err := q.Query(ctx, `SELECT `+workspaceCols+`, m.role, w.suspended_at IS NOT NULL FROM members m JOIN workspaces w ON w.id = m.workspace_id
+	rows, err := q.Query(ctx, `SELECT `+workspaceCols+`, m.role, w.suspended_at IS NOT NULL, w.require_two_factor AND NOT `+auth.HasTwoFactorSQL("u")+`
+		FROM members m JOIN workspaces w ON w.id = m.workspace_id JOIN users u ON u.id = m.user_id
 		WHERE m.user_id = $1 ORDER BY m.created_at LIMIT 200`, uid)
 	if err != nil {
 		return nil, err
 	}
 	out, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (CoreMembership, error) {
 		var m CoreMembership
-		w, err := scanWorkspace(r, &m.Role, &m.Suspended)
+		w, err := scanWorkspace(r, &m.Role, &m.Suspended, &m.TwoFactorRequired)
 		m.Workspace = w
 		return m, err
 	})
@@ -327,6 +336,12 @@ func validateSettings(s *CoreWorkspaceSettings) (map[string]any, error) {
 		}
 		out["message_delete"] = *s.MessageDelete
 	}
+	if s.ChatWaitingAlerts != nil {
+		if !slices.Contains([]string{"all", "except_handoffs", "off"}, *s.ChatWaitingAlerts) {
+			return nil, httpx.Validation("chat_waiting_alerts must be all, except_handoffs or off.")
+		}
+		out["chat_waiting_alerts"] = *s.ChatWaitingAlerts
+	}
 	for key, v := range map[string]*int{"undo_send_seconds": s.UndoSendSeconds, "undo_send_chat_seconds": s.UndoSendChatSecs} {
 		if v == nil {
 			continue
@@ -359,6 +374,9 @@ func validateSettings(s *CoreWorkspaceSettings) (map[string]any, error) {
 	}
 	if s.SeverityEnabled != nil {
 		out["severity_enabled"] = *s.SeverityEnabled
+	}
+	if s.SnoozeHides != nil {
+		out["snooze_hides"] = *s.SnoozeHides
 	}
 	if s.SnoozePresets != nil {
 		p, err := validSnoozePresets(*s.SnoozePresets)

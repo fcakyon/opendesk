@@ -114,6 +114,9 @@ func (s *Service) undo(ctx context.Context, args jobs.ImportUndoArgs) error {
 	if errors.Is(err, errStopped) {
 		return nil
 	}
+	if err == nil {
+		s.dropCopy(x.ID)
+	}
 	if err == nil && file != nil {
 		_ = s.d.Storage.Delete(context.WithoutCancel(ctx), *file)
 	}
@@ -144,11 +147,12 @@ func (s *Service) undoBatch(ctx context.Context, x *row, kind, remove string, em
 		}
 		gone := ids
 		if kind == "ticket" {
-			// A ticket the team has written on since stays: it has a message no import wrote.
+			// A ticket the team has written on since stays: it has a message no import wrote,
+			// such as an email the workspace received itself and the source listed too.
 			// Its records are forgotten all the same, and what it uses stays with it.
 			kept, err := pgxCollect[uuid.UUID](tx.Query(ctx, `SELECT DISTINCT m.ticket_id FROM messages m
 				WHERE m.workspace_id = $1 AND m.ticket_id = ANY($2) AND NOT EXISTS (SELECT 1 FROM import_records r
-					WHERE r.workspace_id = $1 AND r.kind = 'message' AND r.local_id = m.id)`, x.WorkspaceID, ids))
+					WHERE r.workspace_id = $1 AND r.kind = 'message' AND r.local_id = m.id AND r.created)`, x.WorkspaceID, ids))
 			if err != nil {
 				return err
 			}
@@ -225,5 +229,5 @@ func (s *Service) sweep(ctx context.Context) error {
 			_ = s.d.Storage.Delete(ctx, k)
 		}
 	}
-	return nil
+	return s.sweepCopies(ctx)
 }

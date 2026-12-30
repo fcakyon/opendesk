@@ -50,6 +50,19 @@ struct AccountMemberAnswer: Decodable, Sendable {
 
 // MARK: - Security
 
+/// The sign-in email and the new one whose link has not been opened yet (`/v1/me/email`).
+struct EmailChange: Codable, Hashable, Sendable {
+    var email: String
+    var pendingEmail: String?
+    var expiresAt: Date?
+
+    enum CodingKeys: String, CodingKey {
+        case email
+        case pendingEmail = "pending_email"
+        case expiresAt = "expires_at"
+    }
+}
+
 /// `{secret, otpauth_url}` from `POST /v1/auth/totp/setup`.
 struct TOTPSetup: Decodable, Sendable, Equatable {
     var secret: String
@@ -76,6 +89,41 @@ struct RecoveryCodes: Decodable, Sendable {
     enum CodingKeys: String, CodingKey {
         case recoveryCodes = "recovery_codes"
     }
+}
+
+/// A provider sign-in linked to the account (`GET /v1/me/identities`).
+struct LinkedSignIn: Codable, Hashable, Sendable, Identifiable {
+    var id: String
+    var provider: String
+    var email: String
+    var createdAt: Date?
+
+    enum CodingKeys: String, CodingKey {
+        case id, provider, email
+        case createdAt = "created_at"
+    }
+
+    init(id: String, provider: String, email: String, createdAt: Date?) {
+        self.id = id
+        self.provider = provider
+        self.email = email
+        self.createdAt = createdAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        provider = c.lenient(String.self, forKey: .provider) ?? ""
+        email = c.lenient(String.self, forKey: .email) ?? ""
+        createdAt = c.lenient(Date.self, forKey: .createdAt)
+    }
+
+    var providerName: String {
+        ["apple": "Apple", "google": "Google", "microsoft": "Microsoft", "github": "GitHub", "oidc": "SSO"][provider] ?? "Your provider"
+    }
+
+    /// An address from Apple's Hide My Email, which forwards to the person's own.
+    var isRelayAddress: Bool { email.lowercased().hasSuffix("@privaterelay.appleid.com") }
 }
 
 struct Passkey: Codable, Hashable, Sendable, Identifiable {
