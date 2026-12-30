@@ -11,7 +11,8 @@
 Allow: /
 " 200
 	}
-	handle /sitemap.xml {
+	@notfound path /sitemap.xml /llms.txt
+	handle @notfound {
 		header X-Robots-Tag "noindex, nofollow"
 		respond 404
 	}
