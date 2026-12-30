@@ -25,16 +25,23 @@
     "label": "表情符号",
     "add": "添加图标",
     "change": "更换图标",
-    "search": "搜索表情符号",
+    "search": "搜索或粘贴表情符号",
     "remove": "移除",
     "none": "没有匹配的表情符号。",
+    "common": "常用",
+    "loading": "正在加载全部表情符号",
+    "jump": "表情符号分组",
     "groups": {
       "work": "工作",
       "symbols": "符号",
       "people": "人物",
       "objects": "物品",
       "nature": "自然",
-      "travel": "地点"
+      "travel": "地点",
+      "smileys": "笑脸",
+      "food": "食物",
+      "activities": "活动",
+      "flags": "旗帜"
     }
   },
   "page": {
@@ -395,6 +402,18 @@
     "print": {
       "menu": "打印或保存为 PDF",
       "shortcut": "Mod+P"
+    },
+    "table": {
+      "rowAbove": "在上方插入行",
+      "rowBelow": "在下方插入行",
+      "columnLeft": "在左侧插入列",
+      "columnRight": "在右侧插入列",
+      "headerRow": "标题行",
+      "mergeOrSplit": "合并或拆分单元格",
+      "delete": "删除",
+      "deleteRow": "删除行",
+      "deleteColumn": "删除列",
+      "deleteTable": "删除表格"
     }
   },
   "cover": {

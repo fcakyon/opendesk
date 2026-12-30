@@ -46,9 +46,11 @@ func Register(d *deps.Deps, api huma.API, r chi.Router) {
 func RegisterWorkers(d *deps.Deps, w *river.Workers) {
 	registerChatAssigner(d) // the answer bot hands over in workers too
 	river.AddWorker(w, &TriggerWorker{D: d})
+	river.AddWorker(w, &NewTicketNotifyWorker{D: d})
 	river.AddWorker(w, &SLAScanWorker{D: d})
 	river.AddWorker(w, &SnoozeWakeWorker{D: d})
 	river.AddWorker(w, &AutoCloseWorker{D: d})
+	river.AddWorker(w, &TimeAutomationsWorker{D: d})
 	river.AddWorker(w, &PurgeAttachmentsWorker{D: d})
 	river.AddWorker(w, &ScheduledReplyWorker{D: d})
 	river.AddWorker(w, &ContactMessageWorker{D: d})

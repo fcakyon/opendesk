@@ -5,6 +5,8 @@ import { ArrowRight } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { OllieMark } from "@/components/assistant/OllieMark";
+import { Stepper } from "@/components/settings2/Stepper";
+import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/cn";
 import { formatUsd, number } from "@/lib/format";
 import { AI_TONE, tone } from "@/lib/tones";
@@ -40,9 +42,42 @@ export function AgentOffNotice({ className }: { className?: string }) {
       </div>
       <Link to="/settings/ai/behaviour" className="inline-flex shrink-0 items-center gap-1 text-[12.5px] font-medium text-fg-2 hover:text-fg">
         {t("off.action")}
-        <ArrowRight className="size-3.5" />
+        <ArrowRight className="size-3.5 rtl:-scale-x-100" />
       </Link>
     </div>
+  );
+}
+
+/** A limit with its own switch: 0 is off, and turning it back on brings back the last number. */
+export function LimitField({
+  value,
+  onChange,
+  max,
+  initial,
+  suffix,
+  "aria-label": ariaLabel,
+}: {
+  value: number;
+  onChange: (n: number) => void;
+  max: number;
+  /** The number it starts at when it is turned on for the first time. */
+  initial: number;
+  suffix: string;
+  "aria-label": string;
+}) {
+  const [last, setLast] = useState(value || initial);
+  return (
+    <>
+      {value > 0 && <Stepper value={value} onChange={onChange} min={1} max={max} suffix={suffix} aria-label={ariaLabel} className="w-[150px] animate-fade-in motion-reduce:animate-none" />}
+      <Switch
+        checked={value > 0}
+        onCheckedChange={(on) => {
+          if (!on) setLast(value);
+          onChange(on ? last : 0);
+        }}
+        aria-label={ariaLabel}
+      />
+    </>
   );
 }
 
@@ -83,7 +118,7 @@ export function UsdField({
     <div className="flex flex-col gap-2">
       <div
         className={cn(
-          "flex h-8 w-[220px] items-center gap-2 rounded-md border border-line bg-surface pl-2.5 pr-2 shadow-xs transition-[border-color,box-shadow] duration-150 focus-within:border-focus-line focus-within:shadow-[0_0_0_3px_var(--focus)]",
+          "flex h-8 w-[220px] items-center gap-2 rounded-md border border-line bg-surface ps-2.5 pe-2 shadow-xs transition-[border-color,box-shadow] duration-150 focus-within:border-focus-line focus-within:shadow-[0_0_0_3px_var(--focus)]",
           disabled && "opacity-60",
         )}
       >

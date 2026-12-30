@@ -53,6 +53,8 @@
   "list": {
     "title": "工单邮箱",
     "description": "邮件会转成工单的邮箱地址。回复从同一地址发出。",
+    "otherKind": "要在 opendesk 中阅读和回复你自己的邮件，请在<page>邮件账户</page>中连接。",
+    "alsoMailAccount": "也是邮件账户",
     "add": "添加邮箱",
     "addFirst": "添加邮箱",
     "count_other": "{{count}} 个邮箱",
@@ -143,7 +145,8 @@
       "sendgrid": "密码是具备邮件发送权限的 SendGrid API 密钥。请先在 SendGrid 中验证你的域名。",
       "mailgun": "使用 Mailgun 中你域名对应的 SMTP 用户名和密码。欧盟区域的域名使用 smtp.eu.mailgun.org。",
       "brevo": "使用 Brevo 的 SMTP 和 API 设置中的 SMTP 登录名和 SMTP 密钥。请先在 Brevo 中验证你的域名。",
-      "ses": "使用 Amazon SES 控制台中的 SMTP 凭据，并在服务器名称中填入你的区域。请先在 SES 中验证你的域名。"
+      "ses": "使用 Amazon SES 控制台中的 SMTP 凭据，并在服务器名称中填入你的区域。请先在 SES 中验证你的域名。",
+      "mailkube": "使用 Mailkube 的 SMTP 凭据，而不是 API 密钥。用户名是凭据的用户名，后接 @ 和你的域名，例如 myapp01@example.com。请先在 Mailkube 中验证你的域名。"
     }
   },
   "detail": {
@@ -401,6 +404,12 @@
     "title": "自动邮件",
     "hint": "有些客服系统会把它发出的每封邮件都标记为自动邮件，即使是人写的也不例外。除非这个邮箱保留这类邮件，否则会被忽略。保留的邮件会照常生成工单，且不会有任何自动内容回复它：没有自动回复、自动化回复或 Ollie 回答。休假自动回复仍会被忽略。",
     "toggle": "保留自动邮件"
+  },
+  "replies": {
+    "title": "回复",
+    "hint": "此邮箱工单的新回复如何开始。",
+    "replyAll": "默认回复全部",
+    "replyAllHint": "新回复开始时，抄送中已包含客户最新邮件的其他所有收件人。不会加入你们自己的地址，客服仍可移除收件人或改回普通回复。"
   },
   "connect": {
     "detecting": "正在查询 {{domain}}",
@@ -993,6 +1002,13 @@
       "never": "从不",
       "day": "1 天内",
       "daysN": "{{n}} 天内",
+      "outbound": "呼出电话",
+      "outboundNew": "新建工单",
+      "outboundNewHint": "与其他通话一样，联系人没有可用的工单时，呼出电话会新建一张工单。",
+      "outboundExisting": "仅记录在待处理工单上",
+      "outboundExistingHint": "呼出电话会记录在联系人的待处理工单上，或其于上方所选时间内解决的工单上。否则不会新建工单。",
+      "outboundNever": "从不",
+      "outboundNeverHint": "呼出电话不会新建工单，也不会记录在任何工单上。呼入电话不受影响。",
       "assign": "分配已接听的来电",
       "assignHint": "没有归属的工单会分配给接听该通话的同事。同事按邮箱匹配。",
       "cards": "在 Aircall 中显示来电人",

@@ -4,7 +4,7 @@
 // With `collapseEmpty`, empty optional fields wait behind one quiet link.
 
 import { useQuery } from "@tanstack/react-query";
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, Pencil } from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
@@ -19,10 +19,10 @@ import { Avatar } from "@/components/ui/avatar";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Tooltip } from "@/components/ui/tooltip";
 import { TagSwatch } from "../TagSwatch";
-import { hasValue, useFieldFocus, useTicketFields, type CustomField, type FieldValue } from "../fields";
+import { fieldLink, hasValue, useFieldFocus, useTicketFields, type CustomField, type FieldValue } from "../fields";
 
 const shell =
-  "flex min-h-7 min-w-0 flex-1 items-center gap-2 rounded-md px-2 text-left text-[12.5px] outline-none transition-colors hover:bg-hover focus-visible:shadow-[0_0_0_2px_var(--focus)] data-[state=open]:bg-hover";
+  "flex min-h-7 min-w-0 flex-1 items-center gap-2 rounded-md px-2 text-start text-[12.5px] outline-none transition-colors hover:bg-hover focus-visible:shadow-[0_0_0_2px_var(--focus)] data-[state=open]:bg-hover";
 
 function OptionChip({ label, color }: { label: string; color: string }) {
   const hue = isTone(color) ? color : toneFor(label);
@@ -70,6 +70,34 @@ function TextEditor({
     setInvalid(false);
     setEditing(false);
   };
+
+  const link = fieldLink(field, value);
+  if (!editing && link)
+    return (
+      <div className="group flex min-h-7 min-w-0 flex-1 items-center gap-1 ps-2 pe-0.5 text-[12.5px]">
+        <a
+          href={link.href}
+          target="_blank"
+          rel="noopener noreferrer"
+          title={field.type === "url" ? link.href : undefined}
+          className="min-w-0 truncate rounded-sm text-fg underline decoration-line-strong underline-offset-[3px] outline-none hover:decoration-fg focus-visible:shadow-[0_0_0_2px_var(--focus)]"
+        >
+          {link.text}
+        </a>
+        {!disabled && (
+          <Tooltip content={t("fields.edit")}>
+            <button
+              type="button"
+              aria-label={t("fields.editName", { name: field.name })}
+              onClick={() => setEditing(true)}
+              className="grid size-6 shrink-0 place-items-center rounded-md text-fg-4 opacity-0 outline-none transition-[opacity,color,background-color] hover:bg-hover hover:text-fg focus-visible:opacity-100 focus-visible:shadow-[0_0_0_2px_var(--focus)] group-hover:opacity-100 [@media(hover:none)]:opacity-100"
+            >
+              <Pencil className="size-3" />
+            </button>
+          </Tooltip>
+        )}
+      </div>
+    );
 
   if (!editing)
     return (
@@ -122,7 +150,7 @@ function FieldControl({ field, value, onSave, autoOpen, disabled }: { field: Cus
     if (autoOpen && !disabled) setOpen(true);
   }, [autoOpen, disabled]);
   const empty = <span className="text-fg-4">{t("fields.empty")}</span>;
-  const caret = <ChevronDown className="ml-auto size-3 shrink-0 text-fg-4 opacity-0 transition-opacity group-hover:opacity-100" />;
+  const caret = <ChevronDown className="ms-auto size-3 shrink-0 text-fg-4 opacity-0 transition-opacity group-hover:opacity-100" />;
 
   if (field.type === "checkbox")
     return (
@@ -276,7 +304,7 @@ export function FieldsSection({
             className={cn("flex items-start gap-1 rounded-md transition-shadow duration-300", flagged && missing && "shadow-[0_0_0_2px_var(--tone-amber-solid)]")}
           >
             <Tooltip content={f.description || undefined}>
-              <span className={cn("flex min-h-7 shrink-0 items-center gap-1 py-1.5 pl-1.5 text-[12px] leading-4 text-fg-3", labelWidth ?? "w-[76px]")}>
+              <span className={cn("flex min-h-7 shrink-0 items-center gap-1 py-1.5 ps-1.5 text-[12px] leading-4 text-fg-3", labelWidth ?? "w-[76px]")}>
                 <span className="min-w-0 break-words [overflow-wrap:anywhere]">{f.name}</span>
                 {f.required_on_solve && (
                   <span aria-label={t("fields.required")} title={t("fields.required")} className={cn("size-1 shrink-0 rounded-full", missing ? tone.amber.solid : "bg-fg-4")} />
@@ -301,7 +329,7 @@ export function FieldsSection({
         <button
           type="button"
           onClick={() => setShowAll((v) => !v)}
-          className="ml-1.5 mt-0.5 h-6 rounded-md px-1 text-[11.5px] text-fg-4 outline-none transition-colors hover:bg-hover hover:text-fg focus-visible:shadow-[0_0_0_2px_var(--focus)]"
+          className="ms-1.5 mt-0.5 h-6 rounded-md px-1 text-[11.5px] text-fg-4 outline-none transition-colors hover:bg-hover hover:text-fg focus-visible:shadow-[0_0_0_2px_var(--focus)]"
         >
           {showAll ? t("fields.hideEmpty") : t("fields.showEmpty", { count: hidden })}
         </button>

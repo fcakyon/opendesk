@@ -33,13 +33,14 @@ import { ChipEditor } from "@/components/agent/ChipEditor";
 import { Counter } from "@/components/agent/bits";
 import { agentSettings } from "@/components/agent/settings";
 import { LivePreview, type PreviewScene } from "@/components/widget/LivePreview";
-import { ColorField, hasMarkup, HEX, LIMITS, suggestionProblem, SuggestionsEditor, tidy, toWidgetConfig, widgetBotOf } from "@/components/widget/fields";
+import { ColorField, hasMarkup, HEX, LIMITS, suggestionProblem, SuggestionsEditor, textsForSave, tidy, toWidgetConfig, widgetBotOf, withTexts } from "@/components/widget/fields";
+import { LanguageSwitch, LanguageTabs, localeName, textsProblem, TopicLabels } from "@/components/widget/TextLanguages";
 import { BotSelect, resolveBot } from "@/components/bots/BotSelect";
 import { topicProblem, topicsForSave, TopicsEditor } from "@/components/widget/TopicsEditor";
 import { ALL_FILE_TYPES, FILE_TYPES } from "@/components/widget/fileTypes";
 import { api } from "@/lib/api/endpoints";
 import { errorMessage } from "@/lib/api/client";
-import type { Brand, Widget, WidgetSettings as WS } from "@/lib/api/types";
+import type { Brand, Widget, WidgetSettings as WS, WidgetTexts } from "@/lib/api/types";
 import { useAI } from "@/lib/ai";
 import { appOrigin, config } from "@/lib/config";
 import { q, qk, removeFromList, upsertInList } from "@/lib/queries";
@@ -105,11 +106,13 @@ function withDefaults(s: WS): WS {
     offline_message: s.offline_message ?? "",
     intro: s.intro ?? "",
     chat_welcome: s.chat_welcome ?? true,
+    talk_to_person: s.talk_to_person ?? true,
     email_follow_up: s.email_follow_up ?? true,
     attachments: s.attachments ?? true,
     attachment_types: s.attachment_types ?? [],
     voice_messages: s.voice_messages ?? false,
     voice_max_seconds: s.voice_max_seconds ?? 60,
+    texts: Object.fromEntries(Object.entries(s.texts ?? {}).map(([l, x]) => [l, { ...x }])),
   };
 }
 
@@ -121,6 +124,7 @@ const toDraft = (w: Widget): Draft => {
 };
 
 type TextKey = "greeting" | "intro" | "launcher_label" | "title" | "subtitle";
+type LangKey = TextKey | "offline_message";
 
 export default function WidgetDetail() {
   const { t } = useTranslation("settingsTeams");
@@ -187,6 +191,8 @@ function WidgetEditor({ widget, brand, back }: { widget: Widget; brand: Brand | 
   const [dark, setDark] = useState(false);
   // While the offline message is being edited, the preview shows the widget closed.
   const [closed, setClosed] = useState(false);
+  // The language the text fields edit; "" = the default texts.
+  const [langPick, setLang] = useState("");
 
   useEffect(() => {
     // Someone else saved: take their version unless we are mid-edit.
@@ -201,6 +207,12 @@ function WidgetEditor({ widget, brand, back }: { widget: Widget; brand: Brand | 
   }, [draft.settings.theme]);
 
   const s = draft.settings;
+  const texts = s.texts ?? {};
+  const languages = Object.keys(texts);
+  const lang = languages.includes(langPick) ? langPick : "";
+  const tx: WidgetTexts | null = lang ? texts[lang] : null;
+  const shown = useMemo(() => withTexts(s, lang), [s, lang]);
+  const problems = new Set(languages.filter((l) => textsProblem(texts[l])));
   const dirty = !sameJSON(draft, base);
   const agentOn = ai.enabled && agentSettings(ai.features).widget_answers;
   const hasFollowUpMailbox = mailboxes?.some(
@@ -216,35 +228,43 @@ function WidgetEditor({ widget, brand, back }: { widget: Widget; brand: Brand | 
   const preview = useMemo(() => {
     // The preview shows the widget's team when it has one, as visitors will see it.
     const people = team ? (members ?? []).filter((m) => team.members.some((x) => x.user_id === m.user.id && x.role !== "observer")) : members;
-    const c = toWidgetConfig(s, ws, people, agentOn, bot ? widgetBotOf(bot) : null);
+    const c = toWidgetConfig(shown, ws, people, agentOn, bot ? widgetBotOf(bot) : null);
     return {
       ...c,
       workspace_name: brand?.name ?? c.workspace_name,
-      brand_color: s.color || brand?.color || c.brand_color,
+      brand_color: shown.color || brand?.color || c.brand_color,
       locale: brand?.locale || c.locale,
       avatar_url: widget.images.avatar ?? brand?.images.logo ?? c.avatar_url,
       launcher_icon_url: widget.images.launcher ?? c.launcher_icon_url,
       help_center_url: brand?.help_center.enabled ? brand.help_center.url : null,
-      topics: s.topics.filter((x) => tidy(x.label).length >= 2).map((x) => ({ id: x.id, label: tidy(x.label) })),
-      offline_message: tidy(s.offline_message),
+      topics: shown.topics.filter((x) => tidy(x.label).length >= 2).map((x) => ({ id: x.id, label: tidy(x.label) })),
+      offline_message: tidy(shown.offline_message),
       open: !closed,
       brand: brand ? { name: brand.name, color: brand.color || null } : undefined,
     };
-  }, [s, ws, members, agentOn, team, brand, widget.images, closed, bot]);
+  }, [shown, ws, members, agentOn, team, brand, widget.images, closed, bot]);
 
+  // A text field shows the default text, or the picked language's own (empty = the default).
+  const valueOf = (k: LangKey): string => (tx ? (tx[k] ?? "") : s[k]);
+  const setText = (k: LangKey, v: string) => (lang ? set({ texts: { ...texts, [lang]: { ...tx, [k]: v } } }) : set({ [k]: v }));
+  const setLangTexts = (p: Partial<WidgetTexts>) => set({ texts: { ...texts, [lang]: { ...tx, ...p } } });
   const textError = (k: TextKey): string | null => {
-    const v = s[k];
+    const v = valueOf(k);
     if (tidy(v).length > LIMITS[k]) return t("widget.tooLong", { max: LIMITS[k] });
     if (hasMarkup(v)) return t("widget.noMarkup");
     return null;
   };
-  const offlineError = tidy(s.offline_message).length > OFFLINE_MAX ? t("widget.tooLong", { max: OFFLINE_MAX }) : hasMarkup(s.offline_message) ? t("widget.noMarkup") : null;
+  const offline = valueOf("offline_message");
+  const offlineError = tidy(offline).length > OFFLINE_MAX ? t("widget.tooLong", { max: OFFLINE_MAX }) : hasMarkup(offline) ? t("widget.noMarkup") : null;
+  const defaultTextError = (["greeting", "intro", "launcher_label", "title", "subtitle"] as TextKey[]).some((k) => tidy(s[k]).length > LIMITS[k] || hasMarkup(s[k]));
   const invalid =
     !draft.name.trim() ||
-    (["greeting", "intro", "launcher_label", "title", "subtitle"] as TextKey[]).some((k) => textError(k)) ||
+    defaultTextError ||
+    problems.size > 0 ||
     s.suggestions.some((x) => suggestionProblem(x)) ||
     s.topics.some((x) => topicProblem(x, s.topics)) ||
-    !!offlineError ||
+    tidy(s.offline_message).length > OFFLINE_MAX ||
+    hasMarkup(s.offline_message) ||
     (s.attachments && draft.limitTypes && s.attachment_types.length === 0) ||
     (s.color !== "" && !HEX.test(s.color));
 
@@ -257,6 +277,7 @@ function WidgetEditor({ widget, brand, back }: { widget: Widget; brand: Brand | 
       }
       if (patch.suggestions) patch.suggestions = patch.suggestions.map(tidy);
       if (patch.topics) patch.topics = topicsForSave(patch.topics);
+      if (patch.texts) patch.texts = textsForSave(patch.texts);
       for (const k of ["launcher_label", "title", "subtitle", "offline_message"] as const) if (patch[k] !== undefined) patch[k] = tidy(patch[k]!);
       return api.widgets.update(widget.id, {
         ...(d.name !== base.name ? { name: d.name.trim() } : {}),
@@ -302,13 +323,16 @@ function WidgetEditor({ widget, brand, back }: { widget: Widget; brand: Brand | 
 
   const text = (k: TextKey, placeholder: string, opts: { area?: boolean; className?: string } = {}) => {
     const err = textError(k);
-    const common = { id: `widget-${k}`, value: s[k], invalid: !!err, placeholder, "aria-describedby": err ? `widget-${k}-err` : undefined };
+    const v = valueOf(k);
+    // In a language, the default text is the hint of what an empty field shows.
+    const hint = lang ? s[k].trim() || placeholder : placeholder;
+    const common = { id: `widget-${k}`, value: v, invalid: !!err, placeholder: hint, lang: lang || undefined, "aria-describedby": err ? `widget-${k}-err` : undefined };
     return (
       <div className={cn("flex flex-col gap-1", opts.className)}>
         {opts.area ? (
-          <Textarea {...common} rows={3} maxLength={LIMITS[k] + 20} onChange={(e) => set({ [k]: e.target.value })} />
+          <Textarea {...common} rows={3} maxLength={LIMITS[k] + 20} onChange={(e) => setText(k, e.target.value)} />
         ) : (
-          <TextInput {...common} maxLength={LIMITS[k] + 10} onChange={(e) => set({ [k]: e.target.value })} />
+          <TextInput {...common} maxLength={LIMITS[k] + 10} onChange={(e) => setText(k, e.target.value)} />
         )}
         <div className="flex items-start justify-between gap-3">
           {err ? (
@@ -318,7 +342,7 @@ function WidgetEditor({ widget, brand, back }: { widget: Widget; brand: Brand | 
           ) : (
             <span />
           )}
-          <Counter n={tidy(s[k]).length} max={LIMITS[k]} />
+          <Counter n={tidy(v).length} max={LIMITS[k]} />
         </div>
       </div>
     );
@@ -379,8 +403,28 @@ function WidgetEditor({ widget, brand, back }: { widget: Widget; brand: Brand | 
             </Row>
           </Section>
 
+          <Section title={t("widget.languages")} description={t("widget.languagesHint")}>
+            <div className="py-3.5">
+              <LanguageTabs
+                languages={languages}
+                value={lang}
+                onChange={setLang}
+                problems={problems}
+                onAdd={(l) => {
+                  set({ texts: { ...texts, [l]: texts[l] ?? {} } });
+                  setLang(l);
+                }}
+                onRemove={(l) => {
+                  const { [l]: _gone, ...rest } = texts;
+                  set({ texts: rest });
+                  if (lang === l) setLang("");
+                }}
+              />
+            </div>
+          </Section>
+
           <div onFocusCapture={() => setScene((x) => (x === "chat" ? x : "launcher"))}>
-            <Section title={t("widget.appearance")} description={t("widget.appearanceHint")}>
+            <Section title={t("widget.appearance")} description={t("widget.appearanceHint")} actions={s.launcher === "label" ? <LanguageSwitch languages={languages} value={lang} onChange={setLang} /> : undefined}>
               <Row label={t("widget.color")} description={tt("widget.colorHint")} stack>
                 <ColorField value={s.color} onChange={(color) => set({ color })} brand={brand?.color || ws?.settings.brand_color} />
               </Row>
@@ -411,7 +455,7 @@ function WidgetEditor({ widget, brand, back }: { widget: Widget; brand: Brand | 
                 <div className="flex flex-wrap items-center gap-2">
                   <Stepper value={s.offset_x} onChange={(offset_x) => set({ offset_x })} min={0} max={200} step={4} suffix="px" aria-label={t("widget.offsetX")} className="w-[124px]" />
                   <span className="text-xs text-fg-3">{t("widget.offsetXShort")}</span>
-                  <Stepper value={s.offset_y} onChange={(offset_y) => set({ offset_y })} min={0} max={200} step={4} suffix="px" aria-label={t("widget.offsetY")} className="ml-2 w-[124px]" />
+                  <Stepper value={s.offset_y} onChange={(offset_y) => set({ offset_y })} min={0} max={200} step={4} suffix="px" aria-label={t("widget.offsetY")} className="ms-2 w-[124px]" />
                   <span className="text-xs text-fg-3">{t("widget.offsetYShort")}</span>
                 </div>
               </Row>
@@ -463,7 +507,7 @@ function WidgetEditor({ widget, brand, back }: { widget: Widget; brand: Brand | 
           </div>
 
           <div onFocusCapture={() => setScene("home")}>
-            <Section title={t("widget.header")} description={t("widget.headerHint")}>
+            <Section title={t("widget.header")} description={t("widget.headerHint")} actions={<LanguageSwitch languages={languages} value={lang} onChange={setLang} />}>
               <Row label={t("widget.titleField")} description={tt("widget.titleHint")} htmlFor="widget-title" stack>
                 {text("title", brand?.name ?? ws?.name ?? "", { className: "max-w-[420px]" })}
               </Row>
@@ -478,7 +522,7 @@ function WidgetEditor({ widget, brand, back }: { widget: Widget; brand: Brand | 
           </div>
 
           <div onFocusCapture={() => setScene("home")}>
-            <Section title={t("widget.home")} description={t("widget.homeHint")}>
+            <Section title={t("widget.home")} description={t("widget.homeHint")} actions={<LanguageSwitch languages={languages} value={lang} onChange={setLang} />}>
               <Row label={t("widget.greeting")} description={t("widget.greetingHint")} stack htmlFor="widget-greeting">
                 {text("greeting", t("widget.greetingPlaceholder"), { area: true })}
               </Row>
@@ -489,17 +533,28 @@ function WidgetEditor({ widget, brand, back }: { widget: Widget; brand: Brand | 
                 <Row label={t("widget.chatWelcome")} description={t("widget.chatWelcomeHint")}>
                   <Switch checked={s.chat_welcome} onCheckedChange={(chat_welcome) => set({ chat_welcome })} aria-label={t("widget.chatWelcome")} />
                 </Row>
+                <Row label={t("widget.talkToPerson")} description={t("widget.talkToPersonHint")}>
+                  <Switch checked={s.talk_to_person} onCheckedChange={(talk_to_person) => set({ talk_to_person })} aria-label={t("widget.talkToPerson")} />
+                </Row>
               </div>
-              <Row label={t("widget.suggestions")} description={t("widget.suggestionsHint")} stack>
-                <SuggestionsEditor value={s.suggestions} onChange={(suggestions) => set({ suggestions })} />
+              <Row label={t("widget.suggestions")} description={tx ? t("widget.suggestionsLanguageHint", { name: localeName(lang) }) : t("widget.suggestionsHint")} stack>
+                {tx ? (
+                  <SuggestionsEditor key={lang} value={tx.suggestions ?? []} onChange={(suggestions) => setLangTexts({ suggestions })} empty={t("widget.suggestionsLanguageEmpty")} />
+                ) : (
+                  <SuggestionsEditor value={s.suggestions} onChange={(suggestions) => set({ suggestions })} />
+                )}
               </Row>
             </Section>
           </div>
 
           <div onFocusCapture={() => setScene("home")}>
-            <Section title={tt("topics.title")} description={tt("topics.hint")}>
+            <Section title={tt("topics.title")} description={tt("topics.hint")} actions={s.topics.length ? <LanguageSwitch languages={languages} value={lang} onChange={setLang} /> : undefined}>
               <div className="py-3.5">
-                <TopicsEditor value={s.topics} onChange={(topics) => set({ topics })} />
+                {tx ? (
+                  <TopicLabels topics={s.topics} value={tx.topics ?? {}} onChange={(topics) => setLangTexts({ topics })} />
+                ) : (
+                  <TopicsEditor value={s.topics} onChange={(topics) => set({ topics })} />
+                )}
               </div>
             </Section>
           </div>
@@ -513,17 +568,18 @@ function WidgetEditor({ widget, brand, back }: { widget: Widget; brand: Brand | 
               if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setClosed(false);
             }}
           >
-            <Section title={tt("widget.offlineTitle")} description={tt("widget.offlineHint")}>
+            <Section title={tt("widget.offlineTitle")} description={tt("widget.offlineHint")} actions={<LanguageSwitch languages={languages} value={lang} onChange={setLang} />}>
               <Row label={tt("widget.offlineMessage")} description={team?.business_hours ? tt("widget.offlineTeamHours", { name: team.name }) : tt("widget.offlineWorkspaceHours")} stack htmlFor="widget-offline">
                 <div className="flex flex-col gap-1">
                   <Textarea
                     id="widget-offline"
                     rows={2}
-                    value={s.offline_message}
+                    value={offline}
                     invalid={!!offlineError}
                     maxLength={OFFLINE_MAX + 20}
-                    placeholder={tt("widget.offlinePlaceholder")}
-                    onChange={(e) => set({ offline_message: e.target.value })}
+                    lang={lang || undefined}
+                    placeholder={lang ? s.offline_message.trim() || tt("widget.offlinePlaceholder") : tt("widget.offlinePlaceholder")}
+                    onChange={(e) => setText("offline_message", e.target.value)}
                   />
                   <div className="flex items-start justify-between gap-3">
                     {offlineError ? (
@@ -533,7 +589,7 @@ function WidgetEditor({ widget, brand, back }: { widget: Widget; brand: Brand | 
                     ) : (
                       <span />
                     )}
-                    <Counter n={tidy(s.offline_message).length} max={OFFLINE_MAX} />
+                    <Counter n={tidy(offline).length} max={OFFLINE_MAX} />
                   </div>
                 </div>
               </Row>
@@ -591,7 +647,7 @@ function WidgetEditor({ widget, brand, back }: { widget: Widget; brand: Brand | 
                         <button
                           type="button"
                           aria-label={t("widget.pickFileTypes")}
-                          className="group inline-flex h-8 w-full min-w-0 items-center justify-between gap-2 rounded-md border border-line bg-surface px-2.5 text-left text-sm text-fg shadow-[0_1px_1px_rgb(0_0_0/0.02)] outline-none transition-[border-color,box-shadow] duration-150 hover:border-line-strong focus-visible:border-fg-3 focus-visible:shadow-[0_0_0_3px_var(--focus)] [&_svg]:size-3.5"
+                          className="group inline-flex h-8 w-full min-w-0 items-center justify-between gap-2 rounded-md border border-line bg-surface px-2.5 text-start text-sm text-fg shadow-[0_1px_1px_rgb(0_0_0/0.02)] outline-none transition-[border-color,box-shadow] duration-150 hover:border-line-strong focus-visible:border-fg-3 focus-visible:shadow-[0_0_0_3px_var(--focus)] [&_svg]:size-3.5"
                         >
                           <span className={cn("min-w-0 truncate", s.attachment_types.length === 0 && "text-fg-4")}>
                             {s.attachment_types.length === ALL_FILE_TYPES.length
@@ -730,7 +786,7 @@ function AgentLink({ on }: { on: boolean }) {
           <span className="block text-[12.5px] font-medium text-fg">{on ? t("widget.agentOn") : t("widget.agentOff")}</span>
           <span className="block text-[12px] text-fg-3">{t("widget.agentHint")}</span>
         </span>
-        <ArrowRight className="size-3.5 text-fg-3 transition-transform duration-150 group-hover:translate-x-0.5 motion-reduce:transition-none" />
+        <ArrowRight className="size-3.5 text-fg-3 transition-transform duration-150 group-hover:translate-x-0.5 rtl:group-hover:-translate-x-0.5 motion-reduce:transition-none" />
       </Link>
     </div>
   );

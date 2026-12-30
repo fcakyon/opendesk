@@ -18,6 +18,7 @@ import (
 	"github.com/useopendesk/opendesk/internal/db"
 	"github.com/useopendesk/opendesk/internal/deps"
 	"github.com/useopendesk/opendesk/internal/domain"
+	"github.com/useopendesk/opendesk/internal/emails"
 	"github.com/useopendesk/opendesk/internal/helpdesk/hd"
 	"github.com/useopendesk/opendesk/internal/ids"
 	"github.com/useopendesk/opendesk/internal/jobs"
@@ -70,6 +71,13 @@ func runTrigger(ctx context.Context, d *deps.Deps, a jobs.TicketTriggerArgs, key
 			d.Log.Warn("auto triage skipped", "ticket_id", a.TicketID, "err", err)
 		}
 	}
+	// Model calls for ai_decide conditions and ai_triage actions are made between attempts
+	// of the transaction, never inside it (aiNeeded).
+	return withAI(ctx, a.WorkspaceID, func(ai *aiResults) error { return triggerTx(ctx, d, a, key, ai) })
+}
+
+// triggerTx is one attempt of a trigger run, in one transaction.
+func triggerTx(ctx context.Context, d *deps.Deps, a jobs.TicketTriggerArgs, key string, ai *aiResults) error {
 	return d.DB.Tx(ctx, func(tx pgx.Tx) error {
 		if a.Trigger == jobs.TriggerCallEnded && a.CallID != nil {
 			var current *uuid.UUID
@@ -83,7 +91,7 @@ func runTrigger(ctx context.Context, d *deps.Deps, a jobs.TicketTriggerArgs, key
 			a.TicketID = *current
 		}
 		// Runs for one ticket share an advisory lock, so each sees the previous run's writes
-		// while agents can keep editing during a model call.
+		// while agents can keep editing the ticket.
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('ticket_trigger:' || $1::text, 0))`, a.TicketID); err != nil {
 			return err
 		}
@@ -94,7 +102,7 @@ func runTrigger(ctx context.Context, d *deps.Deps, a jobs.TicketTriggerArgs, key
 		if err != nil {
 			return err
 		}
-		run := &triggerRun{d: d, tx: tx, wid: a.WorkspaceID, tid: a.TicketID, fired: map[uuid.UUID]bool{}, messageID: a.MessageID, callID: a.CallID, key: key}
+		run := &triggerRun{d: d, tx: tx, wid: a.WorkspaceID, tid: a.TicketID, fired: map[uuid.UUID]bool{}, messageID: a.MessageID, callID: a.CallID, key: key, ai: ai.about(a.TicketID)}
 
 		updated := func(field string) bool {
 			return a.Trigger == jobs.TriggerTicketUpdated && slices.Contains(a.Changes, field)
@@ -120,7 +128,7 @@ func runTrigger(ctx context.Context, d *deps.Deps, a jobs.TicketTriggerArgs, key
 		}
 		// After auto-assignment: only a ticket still nobody's is announced.
 		if a.Trigger == jobs.TriggerTicketCreated {
-			if err := notifyNewTicket(ctx, tx, d, a.WorkspaceID, a.TicketID, a.ActorUserID); err != nil {
+			if err := announceNewTicket(ctx, tx, d, a); err != nil {
 				return err
 			}
 		}
@@ -139,14 +147,16 @@ func runTrigger(ctx context.Context, d *deps.Deps, a jobs.TicketTriggerArgs, key
 }
 
 // applySLA picks the first enabled policy, by position, for the ticket's priority (or any
-// priority) and its team (or any team), and sets the due dates from the ticket's creation.
-// Business hours are the team's own, else the workspace's.
+// priority) and its team (or any team), and sets the due dates from the ticket's creation,
+// later by the time its clock has been paused. Business hours are the team's own, else the
+// workspace's.
 func applySLA(ctx context.Context, tx pgx.Tx, wid, tid uuid.UUID, created bool) error {
 	var priority string
 	var createdAt time.Time
 	var current, team *uuid.UUID
-	if err := tx.QueryRow(ctx, `SELECT priority, created_at, sla_policy_id, team_id FROM tickets WHERE workspace_id = $1 AND id = $2 FOR UPDATE`,
-		wid, tid).Scan(&priority, &createdAt, &current, &team); err != nil {
+	var pausedSeconds int
+	if err := tx.QueryRow(ctx, `SELECT priority, created_at, sla_policy_id, team_id, sla_paused_seconds FROM tickets WHERE workspace_id = $1 AND id = $2 FOR UPDATE`,
+		wid, tid).Scan(&priority, &createdAt, &current, &team, &pausedSeconds); err != nil {
 		return err
 	}
 	var policyID *uuid.UUID
@@ -163,24 +173,33 @@ func applySLA(ctx context.Context, tx pgx.Tx, wid, tid uuid.UUID, created bool) 
 	}
 	if policyID == nil {
 		_, err = tx.Exec(ctx, `UPDATE tickets SET sla_policy_id = NULL, first_response_due_at = NULL, resolution_due_at = NULL,
-			sla_first_response_breached_at = NULL, sla_resolution_breached_at = NULL, updated_at = now()
-			WHERE workspace_id = $1 AND id = $2`, wid, tid)
+			sla_first_response_breached_at = NULL, sla_resolution_breached_at = NULL, sla_paused_at = NULL, sla_paused_seconds = 0,
+			updated_at = now() WHERE workspace_id = $1 AND id = $2`, wid, tid)
 	} else {
-		fr := createdAt.Add(time.Duration(frMin) * time.Minute)
-		res := createdAt.Add(time.Duration(resMin) * time.Minute)
+		paused := time.Duration(pausedSeconds) * time.Second
+		fr := createdAt.Add(time.Duration(frMin)*time.Minute + paused)
+		res := createdAt.Add(time.Duration(resMin)*time.Minute + paused)
 		if inHours {
 			bh, loc, err := hd.HoursFor(ctx, tx, wid, team)
 			if err != nil {
 				return err
 			}
-			fr, res = bh.AddBusinessMinutes(createdAt, frMin, loc), bh.AddBusinessMinutes(createdAt, resMin, loc)
+			fr = bh.AddBusiness(createdAt, time.Duration(frMin)*time.Minute+paused, loc)
+			res = bh.AddBusiness(createdAt, time.Duration(resMin)*time.Minute+paused, loc)
 		}
-		_, err = tx.Exec(ctx, `UPDATE tickets SET sla_policy_id = $3, first_response_due_at = $4, resolution_due_at = $5,
-			sla_first_response_breached_at = CASE WHEN $4 > now() THEN NULL ELSE sla_first_response_breached_at END,
+		// Pauses after the first reply only belong to the resolution clock.
+		_, err = tx.Exec(ctx, `UPDATE tickets SET sla_policy_id = $3,
+			first_response_due_at = CASE WHEN first_responded_at IS NULL THEN $4 ELSE COALESCE(first_response_due_at, $4) END,
+			resolution_due_at = $5,
+			sla_first_response_breached_at = CASE WHEN first_responded_at IS NULL AND $4 > now() THEN NULL ELSE sla_first_response_breached_at END,
 			sla_resolution_breached_at = CASE WHEN $5 > now() THEN NULL ELSE sla_resolution_breached_at END,
 			updated_at = now() WHERE workspace_id = $1 AND id = $2`, wid, tid, *policyID, fr, res)
 	}
 	if err != nil {
+		return err
+	}
+	// The new policy may pause while waiting where the old one did not, or the other way.
+	if _, err := domain.SyncSLAPause(ctx, tx, wid, tid); err != nil {
 		return err
 	}
 	return domain.PublishTicketUpdated(ctx, tx, wid, tid, []string{"sla"})
@@ -189,6 +208,7 @@ func applySLA(ctx context.Context, tx pgx.Tx, wid, tid uuid.UUID, created bool) 
 type automation struct {
 	ID         uuid.UUID
 	Name       string
+	Match      string
 	Conditions []hd.Condition
 	Actions    []hd.Action
 }
@@ -200,9 +220,8 @@ type triggerRun struct {
 	tid   uuid.UUID
 	fired map[uuid.UUID]bool
 	defs  map[string]domain.FieldDefs
-	// decided caches ai_decide answers by question for the whole run (one call per run).
-	decided map[string]float64
-	asked   map[string]bool
+	// ai holds the run's model answers (aiNeeded), kept across its attempts.
+	ai *aiResults
 	// teamMoved is set when an automation changed the ticket's team.
 	teamMoved bool
 	// messageID is the message the run is about, if any.
@@ -216,6 +235,8 @@ type triggerRun struct {
 	gone bool
 	// key names this run: the trigger job, so its retries share it (send_webhook).
 	key string
+	// timed is set on a time automation's run: facts then read the ticket's durations.
+	timed bool
 }
 
 // automations evaluates the enabled automations for trigger in position order.
@@ -223,25 +244,38 @@ func (r *triggerRun) automations(ctx context.Context, trigger string, messageID 
 	if depth > MaxAutomationDepth {
 		return nil
 	}
-	rows, err := r.tx.Query(ctx, `SELECT id, name, conditions, actions FROM automations
+	rows, err := r.tx.Query(ctx, `SELECT id, name, match, conditions, actions FROM automations
 		WHERE workspace_id = $1 AND trigger = $2 AND enabled ORDER BY position, created_at`, r.wid, trigger)
 	if err != nil {
 		return err
 	}
-	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (automation, error) {
-		var a automation
-		var conds, acts []byte
-		if err := row.Scan(&a.ID, &a.Name, &conds, &acts); err != nil {
-			return a, err
-		}
-		_ = json.Unmarshal(conds, &a.Conditions)
-		_ = json.Unmarshal(acts, &a.Actions)
-		return a, nil
-	})
+	list, err := pgx.CollectRows(rows, scanAutomation)
 	if err != nil || len(list) == 0 {
 		return err
 	}
-	if err := r.decide(ctx, list); err != nil {
+	return r.run(ctx, list, trigger, messageID, depth)
+}
+
+func scanAutomation(row pgx.CollectableRow) (automation, error) {
+	var a automation
+	var conds, acts []byte
+	if err := row.Scan(&a.ID, &a.Name, &a.Match, &conds, &acts); err != nil {
+		return a, err
+	}
+	a.decode(conds, acts)
+	return a, nil
+}
+
+// decode reads the stored conditions and actions.
+func (a *automation) decode(conds, acts []byte) {
+	_ = json.Unmarshal(conds, &a.Conditions)
+	_ = json.Unmarshal(acts, &a.Actions)
+}
+
+// run evaluates list in order and applies the actions of each that matches, then runs the
+// ticket_updated automations for what they changed.
+func (r *triggerRun) run(ctx context.Context, list []automation, trigger string, messageID *uuid.UUID, depth int) error {
+	if err := r.decide(list); err != nil {
 		return err
 	}
 	if r.callID != nil {
@@ -265,8 +299,8 @@ func (r *triggerRun) automations(ctx context.Context, trigger string, messageID 
 		if err != nil {
 			return err
 		}
-		facts.decided = r.decided
-		if facts.spam || !matchAll(a.Conditions, facts) {
+		facts.decided = r.ai.decided
+		if facts.spam || !matchConditions(a.Match, a.Conditions, facts) {
 			continue
 		}
 		r.fired[a.ID] = true
@@ -309,6 +343,9 @@ type facts struct {
 	defs                                                           map[string]domain.FieldDefs // by entity
 	// call is the call of a call_ended run; nil otherwise, and then call conditions fail.
 	call *callFacts
+	// hours holds the duration fields of a time run that have a moment to count from;
+	// a missing one (no reply yet, another trigger) holds no duration condition.
+	hours map[string]float64
 }
 
 // callFacts are what call conditions read (contracts/phone.md "Automations").
@@ -363,6 +400,11 @@ func (r *triggerRun) facts(ctx context.Context, messageID *uuid.UUID) (facts, er
 	if f.fromEmail == "" && f.contactEmail != nil {
 		f.fromEmail = *f.contactEmail
 	}
+	if r.timed {
+		if f.hours, err = ticketHours(ctx, r.tx, r.wid, r.tid); err != nil {
+			return f, err
+		}
+	}
 	if r.callID != nil && r.call != nil {
 		f.call = r.call
 	} else if r.callID != nil {
@@ -393,6 +435,20 @@ func Matcher(ctx context.Context, tx pgx.Tx, wid, tid uuid.UUID) (func([]hd.Cond
 		return nil, err
 	}
 	return func(cs []hd.Condition) bool { return matchAll(cs, f) }, nil
+}
+
+// matchConditions reports whether an automation's conditions hold: every one for
+// match all, at least one for match any. An empty list always matches.
+func matchConditions(m string, cs []hd.Condition, f facts) bool {
+	if m != hd.MatchAny || len(cs) == 0 {
+		return matchAll(cs, f)
+	}
+	for _, c := range cs {
+		if match(c, f) {
+			return true
+		}
+	}
+	return false
 }
 
 // matchAll reports whether every condition holds (an empty list always matches).
@@ -432,6 +488,16 @@ func match(c hd.Condition, f facts) bool {
 	}
 	if c.Field == "tag" {
 		return matchTags(c, f.tags)
+	}
+	if slices.Contains(hd.DurationFields, c.Field) {
+		h, ok := f.hours[c.Field]
+		if !ok {
+			return false
+		}
+		if c.Op == "lt" {
+			return h < float64(c.DurationHours())
+		}
+		return h > float64(c.DurationHours())
 	}
 	var v string
 	switch c.Field {
@@ -569,6 +635,10 @@ func (r *triggerRun) apply(ctx context.Context, a automation, f facts, trigger s
 		case "set_severity":
 			patch.Severity = Opt[string]{Set: true, Value: act.Value, Null: act.Value == ""}
 		case "assign_user":
+			if act.Value == "none" {
+				patch.Assignee = Opt[uuid.UUID]{Set: true, Null: true}
+				continue
+			}
 			id, err := uuid.Parse(act.Value)
 			if err != nil {
 				continue
@@ -627,6 +697,10 @@ func (r *triggerRun) apply(ctx context.Context, a automation, f facts, trigger s
 				return nil, err
 			}
 			changed = append(changed, "messages")
+		case "forward_email":
+			if err := r.forwardEmail(ctx, a, act, actor); err != nil {
+				return nil, fmt.Errorf("automation %s: forward_email: %w", a.ID, err)
+			}
 		case "run_procedure":
 			// Ollie runs the procedure in a job, never in this transaction: once per automation,
 			// ticket and the message or call this run is about (contracts/ai.md "Automations").
@@ -652,14 +726,20 @@ func (r *triggerRun) apply(ctx context.Context, a automation, f facts, trigger s
 				return nil, fmt.Errorf("automation %s: send_webhook: %w", a.ID, err)
 			}
 		case "ai_triage":
-			// The hook skips (nil, nil) when AI is off, out of AI balance or unavailable; an
-			// error is a database failure of this transaction.
+			// The model is called outside the transaction (aiNeeded); here its result is
+			// written. There is none when AI is off, out of AI balance or unavailable.
 			if h := hd.GetAIHooks(); h != nil && h.Triage != nil {
-				c, err := h.Triage(ctx, r.tx, r.wid, r.tid)
-				if err != nil {
-					return nil, fmt.Errorf("automation %s: ai_triage: %w", a.ID, err)
+				write, done := r.ai.triaged[a.ID]
+				if !done {
+					return nil, &aiNeeded{tid: r.tid, triage: a.ID}
 				}
-				changed = append(changed, c...)
+				if write != nil {
+					c, err := write(ctx, r.tx)
+					if err != nil {
+						return nil, fmt.Errorf("automation %s: ai_triage: %w", a.ID, err)
+					}
+					changed = append(changed, c...)
+				}
 			}
 		}
 	}
@@ -1016,8 +1096,12 @@ func notifyCustomerReplied(ctx context.Context, tx pgx.Tx, d *deps.Deps, wid, ti
 		var preview string
 		// A message deleted before this ran is announced without what it said.
 		if err := tx.QueryRow(ctx, `SELECT CASE WHEN deleted_at IS NULL THEN body_text ELSE '' END FROM messages WHERE workspace_id = $1 AND id = $2`, wid, *messageID).Scan(&preview); err == nil {
+			p, err := alertPreview(ctx, tx, wid, preview)
+			if err != nil {
+				return err
+			}
 			data["message_id"] = messageID.String()
-			data["preview"] = hd.Excerpt(preview, 140)
+			data["preview"] = p
 		}
 	}
 	var cid uuid.UUID
@@ -1041,8 +1125,45 @@ const (
 	newTicketMax       = 50
 )
 
-// notifyNewTicket tells people about a new ticket nobody is assigned to.
-func notifyNewTicket(ctx context.Context, tx pgx.Tx, d *deps.Deps, wid, tid uuid.UUID, actor *uuid.UUID) error {
+// announceNewTicket tells people about a new ticket now, or queues it for when
+// settings.new_ticket_notify_delay has passed.
+func announceNewTicket(ctx context.Context, tx pgx.Tx, d *deps.Deps, a jobs.TicketTriggerArgs) error {
+	s, err := hd.LoadSettings(ctx, tx, a.WorkspaceID)
+	if err != nil {
+		return err
+	}
+	delay := s.NewTicketDelay()
+	if delay <= 0 {
+		return notifyNewTicket(ctx, tx, d, a.WorkspaceID, a.TicketID, a.MessageID, a.ActorUserID)
+	}
+	_, err = d.Jobs.InsertTx(ctx, tx, jobs.NewTicketNotifyArgs{WorkspaceID: a.WorkspaceID, TicketID: a.TicketID,
+		MessageID: a.MessageID, ActorUserID: a.ActorUserID}, &river.InsertOpts{ScheduledAt: time.Now().Add(delay), MaxAttempts: 5})
+	return err
+}
+
+// NewTicketNotifyWorker runs helpdesk.new_ticket_notify jobs.
+type NewTicketNotifyWorker struct {
+	river.WorkerDefaults[jobs.NewTicketNotifyArgs]
+	D *deps.Deps
+}
+
+func (w *NewTicketNotifyWorker) Work(ctx context.Context, job *river.Job[jobs.NewTicketNotifyArgs]) error {
+	return RunNewTicketNotify(ctx, w.D, job.Args)
+}
+
+// RunNewTicketNotify announces a held new ticket to whoever should hear of it now.
+func RunNewTicketNotify(ctx context.Context, d *deps.Deps, a jobs.NewTicketNotifyArgs) error {
+	if suspended, err := domain.WorkspaceSuspended(ctx, d.DB.Pool, a.WorkspaceID); err != nil || suspended {
+		return err
+	}
+	return d.DB.Tx(ctx, func(tx pgx.Tx) error {
+		return notifyNewTicket(ctx, tx, d, a.WorkspaceID, a.TicketID, a.MessageID, a.ActorUserID)
+	})
+}
+
+// notifyNewTicket tells people about a new ticket nobody is assigned to, with what its
+// first message says.
+func notifyNewTicket(ctx context.Context, tx pgx.Tx, d *deps.Deps, wid, tid uuid.UUID, messageID, actor *uuid.UUID) error {
 	recipients, channel, contact, err := unassignedAudience(ctx, tx, d, wid, tid, actor)
 	if err != nil || len(recipients) == 0 {
 		return err
@@ -1054,6 +1175,21 @@ func notifyNewTicket(ctx context.Context, tx pgx.Tx, d *deps.Deps, wid, tid uuid
 			data["contact"] = map[string]any{"id": contact.String(), "name": name}
 		}
 	}
+	// With settings.alert_quotes_message on, the alert carries what the first message says.
+	quotes, err := alertQuotesOn(ctx, tx, wid)
+	if err != nil {
+		return err
+	}
+	if quotes && messageID != nil {
+		var preview string
+		// A message deleted before this ran is announced without what it said.
+		if err := tx.QueryRow(ctx, `SELECT CASE WHEN deleted_at IS NULL THEN body_text ELSE '' END FROM messages WHERE workspace_id = $1 AND id = $2`, wid, *messageID).Scan(&preview); err == nil {
+			data["message_id"] = messageID.String()
+			if p := emails.ClipLines(preview, emails.BodyRunes); p != "" {
+				data["preview"] = p
+			}
+		}
+	}
 	for _, uid := range recipients {
 		if err := hd.Notify(ctx, tx, wid, uid, hd.NotifyNewTicket, &tid, maps.Clone(data)); err != nil {
 			return err
@@ -1063,8 +1199,8 @@ func notifyNewTicket(ctx context.Context, tx pgx.Tx, d *deps.Deps, wid, tid uuid
 }
 
 // unassignedAudience is who hears about a ticket nobody is assigned to, by
-// settings.new_ticket_notify, never actor. Spam, a solved or closed ticket, and one the
-// answer bot is answering have none: the bot's handoff notifies (ai_handoff).
+// settings.new_ticket_notify, never actor. Spam, a solved or closed ticket, one with a label
+// of settings.new_ticket_quiet_labels, and one the answer bot is answering have none: the bot's handoff notifies (ai_handoff).
 func unassignedAudience(ctx context.Context, tx pgx.Tx, d *deps.Deps, wid, tid uuid.UUID, actor *uuid.UUID) (recipients []uuid.UUID, channel string, contact *uuid.UUID, err error) {
 	s, err := hd.LoadSettings(ctx, tx, wid)
 	if err != nil {
@@ -1092,6 +1228,17 @@ func unassignedAudience(ctx context.Context, tx pgx.Tx, d *deps.Deps, wid, tid u
 	}
 	if v, _ := custom["ai_handoff"].(bool); v {
 		return nil, "", nil, nil
+	}
+	if len(s.NewTicketQuietLabels) > 0 {
+		var quiet bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM ticket_tags tt JOIN tags g ON g.id = tt.tag_id
+			WHERE tt.ticket_id = $1 AND g.workspace_id = $2
+			AND lower(g.name) IN (SELECT lower(n) FROM unnest($3::text[]) n))`, tid, wid, s.NewTicketQuietLabels).Scan(&quiet); err != nil {
+			return nil, "", nil, err
+		}
+		if quiet {
+			return nil, "", nil, nil
+		}
 	}
 	if bot, err := botAnswers(ctx, tx, d, s, wid, team, mailbox, contact, channel); err != nil || bot {
 		return nil, "", nil, err
@@ -1229,21 +1376,26 @@ func notifyThreadReplied(ctx context.Context, tx pgx.Tx, wid, tid uuid.UUID, mes
 	if err != nil {
 		return err
 	}
+	p, err := alertPreview(ctx, tx, wid, preview)
+	if err != nil {
+		return err
+	}
 	data := map[string]any{"message_id": messageID.String(), "thread_id": threadID.String(), "subject": subject,
-		"preview": hd.Excerpt(preview, 140), "from": map[string]any{"name": fromName, "email": fromEmail}}
+		"preview": p, "from": map[string]any{"name": fromName, "email": fromEmail}}
 	return hd.Notify(ctx, tx, wid, *assignee, hd.NotifyThreadReplied, &tid, data)
 }
 
-// decide asks the decision engine every ai_decide question of list not answered yet in
-// this run, in one call. Unanswered questions stay absent, so their conditions fail.
-func (r *triggerRun) decide(ctx context.Context, list []automation) error {
+// decide has the decision engine asked every ai_decide question of list not asked yet in
+// this run, in one call outside the transaction (aiNeeded). Unanswered questions stay
+// absent, so their conditions fail.
+func (r *triggerRun) decide(list []automation) error {
 	var questions []string
 	for _, a := range list {
 		if r.fired[a.ID] {
 			continue
 		}
 		for _, c := range a.Conditions {
-			if c.Field == "ai_decide" && c.Question != "" && !r.asked[c.Question] && !slices.Contains(questions, c.Question) {
+			if c.Field == "ai_decide" && c.Question != "" && !r.ai.asked[c.Question] && !slices.Contains(questions, c.Question) {
 				questions = append(questions, c.Question)
 			}
 		}
@@ -1251,22 +1403,111 @@ func (r *triggerRun) decide(ctx context.Context, list []automation) error {
 	if len(questions) == 0 {
 		return nil
 	}
-	if r.asked == nil {
-		r.asked, r.decided = map[string]bool{}, map[string]float64{}
-	}
-	for _, q := range questions {
-		r.asked[q] = true
-	}
-	h := hd.GetAIHooks()
-	if h == nil || h.Decide == nil {
+	if h := hd.GetAIHooks(); h == nil || h.Decide == nil {
+		for _, q := range questions {
+			r.ai.asked[q] = true
+		}
 		return nil
 	}
-	got, err := h.Decide(ctx, r.tx, r.wid, r.tid, questions)
-	if err != nil {
-		return err
+	return &aiNeeded{tid: r.tid, questions: questions}
+}
+
+// aiNeeded stops a run attempt that needs a model call. A trigger never makes one, or
+// takes another pooled connection for one, inside its transaction: the transaction
+// holds the workspace row once it publishes an event, and every other trigger waits on
+// that row while holding a connection of its own. The attempt rolls back, withAI makes
+// the call outside any transaction, and the run starts again with the answer.
+type aiNeeded struct {
+	tid       uuid.UUID
+	questions []string  // ai_decide questions to ask
+	triage    uuid.UUID // an automation whose ai_triage action needs its result
+}
+
+func (*aiNeeded) Error() string { return "trigger run needs a model call" }
+
+// aiResults are a run's model answers about one ticket, kept across its attempts.
+type aiResults struct {
+	tid     uuid.UUID
+	asked   map[string]bool
+	decided map[string]float64
+	// triaged holds, by automation, how to write its ai_triage result; nil when skipped.
+	triaged map[uuid.UUID]func(context.Context, pgx.Tx) ([]string, error)
+}
+
+// about returns the answers about tid, dropping those about another ticket (a call_ended
+// run follows the call to the ticket it moved to).
+func (a *aiResults) about(tid uuid.UUID) *aiResults {
+	if a.asked == nil || a.tid != tid {
+		*a = aiResults{tid: tid, asked: map[string]bool{}, decided: map[string]float64{}, triaged: map[uuid.UUID]func(context.Context, pgx.Tx) ([]string, error){}}
 	}
-	for q, p := range got {
-		r.decided[q] = p
+	return a
+}
+
+// withAI runs attempt until it needs no model call, making the calls it stops for
+// between attempts, outside any transaction. Every call answers what it was made for, so
+// each attempt gets further.
+func withAI(ctx context.Context, wid uuid.UUID, attempt func(*aiResults) error) error {
+	ai := &aiResults{}
+	for {
+		err := attempt(ai)
+		var need *aiNeeded
+		if !errors.As(err, &need) {
+			return err
+		}
+		if err := ai.about(need.tid).fetch(ctx, wid, need); err != nil {
+			return err
+		}
+	}
+}
+
+// fetch makes the model calls need asks for.
+func (a *aiResults) fetch(ctx context.Context, wid uuid.UUID, need *aiNeeded) error {
+	h := hd.GetAIHooks()
+	if len(need.questions) > 0 {
+		for _, q := range need.questions {
+			a.asked[q] = true
+		}
+		if h != nil && h.Decide != nil {
+			got, err := h.Decide(ctx, wid, need.tid, need.questions)
+			if err != nil {
+				return err
+			}
+			maps.Copy(a.decided, got)
+		}
+	}
+	if need.triage != uuid.Nil {
+		var write func(context.Context, pgx.Tx) ([]string, error)
+		if h != nil && h.Triage != nil {
+			var err error
+			if write, err = h.Triage(ctx, wid, need.tid); err != nil {
+				return err
+			}
+		}
+		a.triaged[need.triage] = write
 	}
 	return nil
+}
+
+// alertQuotesOn reports settings.alert_quotes_message: alerts quote the message they are about.
+func alertQuotesOn(ctx context.Context, q db.Querier, wid uuid.UUID) (bool, error) {
+	var on bool
+	err := q.QueryRow(ctx, `SELECT COALESCE(settings->>'alert_quotes_message' = 'true', false) FROM workspaces WHERE id = $1`, wid).Scan(&on)
+	if db.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("alert quotes setting: %w", err)
+	}
+	return on, nil
+}
+
+// alertPreview is what a notification keeps of a message's text: with
+// settings.alert_quotes_message on, up to emails.BodyRunes with its line breaks, so an
+// email about it quotes the message; off, a 140-character excerpt on one line.
+func alertPreview(ctx context.Context, q db.Querier, wid uuid.UUID, text string) (string, error) {
+	on, err := alertQuotesOn(ctx, q, wid)
+	if err != nil || !on {
+		return hd.Excerpt(text, 140), err
+	}
+	return emails.ClipLines(text, emails.BodyRunes), nil
 }

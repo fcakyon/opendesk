@@ -1,6 +1,6 @@
 // Auth, account, sessions and two-factor.
 
-import type { Account, Membership, TokenResponse, User } from "@/lib/api/types";
+import type { Account, EmailChange, Membership, TokenResponse, User } from "@/lib/api/types";
 import { db, me, userFromToken } from "../db";
 import { HttpError, invalid, post, get, patch, del, required, respond, s, type Ctx } from "../router";
 import { SECOND_ACCOUNT_EMAIL } from "../seed";
@@ -70,7 +70,12 @@ export function tokens(): TokenResponse {
 export function memberships(uid = db.meId): Membership[] {
   return db.workspaces
     .filter((w) => w.members.some((m) => m.user_id === uid))
-    .map((w) => ({ workspace: w.workspace, role: w.members.find((m) => m.user_id === uid)!.role }));
+    .map((w) => ({
+      workspace: w.workspace,
+      role: w.members.find((m) => m.user_id === uid)!.role,
+      // The mock's passkeys list is empty, so TOTP is the account's only second factor here.
+      two_factor_required: !!w.workspace.require_two_factor && !db.users.find((u) => u.id === uid)?.totp_enabled,
+    }));
 }
 
 /** Sign u in beside the other accounts (or replace its own session); at most five. */
@@ -101,6 +106,14 @@ function accountOut(u: User): Account {
 }
 
 let pendingMfa: string | null = null;
+// The demo account's linked sign-ins (Settings > Security).
+/** A new sign-in email whose link was not opened yet (contracts/api.md "Changing the sign-in email"). */
+let emailChange: { pending_email: string; expires_at: string } | null = null;
+
+let identities = [
+  { id: "id-apple", provider: "apple" as const, email: "k7wq2m9x4d@privaterelay.appleid.com", created_at: "2026-09-02T09:14:00Z" },
+  { id: "id-google", provider: "google" as const, email: "maya@margin.app", created_at: "2026-06-18T16:40:00Z" },
+];
 
 function byEmail(email: string): User | undefined {
   return db.users.find((u) => u.email.toLowerCase() === email.trim().toLowerCase());
@@ -128,6 +141,7 @@ export function registerAuth() {
       { id: "microsoft", name: "Microsoft" },
       { id: "github", name: "GitHub" },
       { id: "oidc", name: "SSO" },
+      { id: "apple", name: "Apple" },
     ],
     password_login: true,
     signup_enabled: true,
@@ -202,6 +216,12 @@ export function registerAuth() {
   post("/v1/auth/email/verify", (ctx) => {
     const token = required(ctx, "token");
     if (token === "expired") throw new HttpError(400, "invalid_token", "This verification link has expired.");
+    // "change" opens the link of a sign-in email change.
+    if (token === "change") {
+      if (!emailChange) throw new HttpError(400, "invalid_token", "This link has expired or was already used.");
+      me().email = emailChange.pending_email;
+      emailChange = null;
+    }
     me().email_verified = true;
     return respond(204);
   });
@@ -279,6 +299,27 @@ export function registerAuth() {
   post("/v1/me/password", (ctx) => {
     if ((s(ctx, "current_password") ?? "") === "wrong") throw new HttpError(401, "invalid_credentials", "Current password is incorrect");
     checkPassword(s(ctx, "new_password"));
+    return respond(204);
+  });
+  get("/v1/me/email", (): EmailChange => ({ email: me().email, pending_email: null, expires_at: null, ...emailChange }));
+  post("/v1/me/email", (ctx): EmailChange => {
+    if ((s(ctx, "password") ?? "wrong") === "wrong") throw new HttpError(401, "invalid_credentials", "Your password is incorrect.");
+    if (me().totp_enabled && !/^\d{6}$/.test(s(ctx, "code") ?? "")) throw new HttpError(401, "invalid_code", "That code is not right.");
+    const email = required(ctx, "email").trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new HttpError(422, "invalid_email", "Enter a valid email address.");
+    if (email === me().email.toLowerCase()) throw new HttpError(422, "email_unchanged", "This is already the account's email address.");
+    if (db.users.some((u) => u.email.toLowerCase() === email)) throw new HttpError(409, "email_taken", "Another account already uses this email address.");
+    emailChange = { pending_email: email, expires_at: new Date(Date.now() + 86_400_000).toISOString() };
+    return { email: me().email, ...emailChange };
+  });
+  del("/v1/me/email", () => {
+    emailChange = null;
+    return respond(204);
+  });
+  get("/v1/me/identities", () => identities);
+  del("/v1/me/identities/:id", (ctx) => {
+    if (!identities.some((x) => x.id === ctx.params.id)) throw new HttpError(404, "not_found", "Sign-in not found");
+    identities = identities.filter((x) => x.id !== ctx.params.id);
     return respond(204);
   });
   get("/v1/me/sessions", () => ({ data: db.sessions, next_cursor: null }));

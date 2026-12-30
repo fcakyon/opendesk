@@ -53,6 +53,8 @@
   "list": {
     "title": "Ticket mailboxes",
     "description": "Email addresses whose mail becomes tickets. Replies go out from the same address.",
+    "otherKind": "To read and answer your own mail in opendesk, connect it under <page>Mail accounts</page>.",
+    "alsoMailAccount": "Also a mail account",
     "add": "Add mailbox",
     "addFirst": "Add a mailbox",
     "count_one": "{{count}} mailbox",
@@ -145,7 +147,8 @@
       "sendgrid": "The password is a SendGrid API key with Mail Send access. Verify your domain in SendGrid first.",
       "mailgun": "Use the SMTP username and password from your domain in Mailgun. Domains in the EU region use smtp.eu.mailgun.org.",
       "brevo": "Use the SMTP login and an SMTP key from Brevo's SMTP and API settings. Verify your domain in Brevo first.",
-      "ses": "Use SMTP credentials from the Amazon SES console, and put your region in the server name. Verify your domain in SES first."
+      "ses": "Use SMTP credentials from the Amazon SES console, and put your region in the server name. Verify your domain in SES first.",
+      "mailkube": "Use an SMTP credential from Mailkube, not an API key. The username is the credential's username, then @ and your domain, such as myapp01@example.com. Verify your domain in Mailkube first."
     }
   },
   "detail": {
@@ -404,6 +407,12 @@
     "title": "Automatic email",
     "hint": "Some help desks mark every email they send as automatic, even one a person wrote. Such email is ignored unless this mailbox keeps it. Kept email becomes a ticket as usual, and nothing automatic answers it: no auto-reply, automation reply or Ollie answer. Out-of-office replies stay ignored.",
     "toggle": "Keep automatic email"
+  },
+  "replies": {
+    "title": "Replies",
+    "hint": "How a new reply on this mailbox's tickets starts.",
+    "replyAll": "Reply all by default",
+    "replyAllHint": "A new reply starts with everyone else on the customer's latest email in Cc. Your own addresses are left out, and agents can still remove people or switch to a plain reply."
   },
   "connect": {
     "detecting": "Looking up {{domain}}",
@@ -1021,6 +1030,13 @@
       "never": "Never",
       "day": "Within 1 day",
       "daysN": "Within {{n}} days",
+      "outbound": "Outbound calls",
+      "outboundNew": "Open a ticket",
+      "outboundNewHint": "An outbound call opens a ticket when the contact has none to use, like any call.",
+      "outboundExisting": "Only on an open ticket",
+      "outboundExistingHint": "An outbound call goes on the contact's open ticket, or one solved in the time above. Otherwise it opens no ticket.",
+      "outboundNever": "Never",
+      "outboundNeverHint": "Outbound calls open no ticket and go on none. Inbound calls are not affected.",
       "assign": "Assign answered calls",
       "assignHint": "A ticket nobody has goes to the teammate who took the call. Teammates are matched by their email.",
       "cards": "Show the caller in Aircall",

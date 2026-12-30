@@ -129,6 +129,8 @@ services:
       MAILHOST_ISPDB: ${MAILHOST_ISPDB:-}
       MAILBOX_IMAP: ${MAILBOX_IMAP:-true}
       MAILBOX_SYSTEM_SEND: ${MAILBOX_SYSTEM_SEND:-true}
+      MEMBER_DIRECT_ADD: ${MEMBER_DIRECT_ADD:-}
+      IMPORT_COPY_MAX_MB: ${IMPORT_COPY_MAX_MB:-5120}
       # Collab: members' own mail accounts (contracts/collab.md).
       COLLAB: ${COLLAB:-true}
       COLLAB_IMAP: ${COLLAB_IMAP:-true}
@@ -169,6 +171,8 @@ services:
       MCP_BOX_CLIENT_SECRET: ${MCP_BOX_CLIENT_SECRET:-}
       MCP_GITHUB_CLIENT_ID: ${MCP_GITHUB_CLIENT_ID:-}
       MCP_GITHUB_CLIENT_SECRET: ${MCP_GITHUB_CLIENT_SECRET:-}
+      MCP_LINEAR_CLIENT_ID: ${MCP_LINEAR_CLIENT_ID:-}
+      MCP_LINEAR_CLIENT_SECRET: ${MCP_LINEAR_CLIENT_SECRET:-}
       POSTHOG_KEY: ${POSTHOG_KEY:-}
       POSTHOG_HOST: ${POSTHOG_HOST:-https://us.i.posthog.com}
       WEB_POSTHOG_KEY: ${WEB_POSTHOG_KEY:-}
@@ -293,7 +297,7 @@ services:
   # no S3 client image is needed.
   s3-init:
     profiles: [minio, s3]
-    image: curlimages/curl:8.23.0
+    image: curlimages/curl:8.24.0
     restart: "no"
     logging: *logging
     environment:
@@ -343,7 +347,7 @@ services:
   ollama:
     <<: *hardening
     profiles: [ollama]
-    image: ${OLLAMA_IMAGE:-ollama/ollama:0.40.19}
+    image: ${OLLAMA_IMAGE:-ollama/ollama:0.40.25}
     environment:
       OLLAMA_KEEP_ALIVE: ${OLLAMA_KEEP_ALIVE:-30m}
     volumes:
@@ -352,7 +356,7 @@ services:
 
   ollama-init:
     profiles: [ollama]
-    image: ${OLLAMA_IMAGE:-ollama/ollama:0.40.19}
+    image: ${OLLAMA_IMAGE:-ollama/ollama:0.40.25}
     restart: "no"
     logging: *logging
     environment:

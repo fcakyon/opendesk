@@ -2,12 +2,14 @@
 import Foundation
 
 // The account's routes beyond the core ones in DemoBackend.swift: profile, security
-// (password, 2FA, passkeys), notification preferences, saved replies and views.
+// (password, 2FA, passkeys, linked sign-ins), notification preferences, saved replies and views.
 
 /// The signed-in user's account data that is not per workspace.
 struct DemoAccount: Sendable {
     var passkeys: [Passkey] = []
+    var identities: [LinkedSignIn] = []
     var totpSecret: String?
+    var pendingEmail: String?
     /// The email schedule and the pause are the account's, across workspaces.
     var cadence = "instant"
     var digestHour = 9
@@ -19,6 +21,10 @@ struct DemoAccount: Sendable {
         account.passkeys = [
             Passkey(id: demoID(.made, 9001), name: "iCloud Keychain", createdAt: DemoSeed.ago(64 * 1440), lastUsedAt: DemoSeed.ago(2 * 1440), backedUp: true),
             Passkey(id: demoID(.made, 9002), name: "YubiKey 5C", createdAt: DemoSeed.ago(210 * 1440), lastUsedAt: DemoSeed.ago(31 * 1440), backedUp: false),
+        ]
+        account.identities = [
+            LinkedSignIn(id: demoID(.made, 9011), provider: "apple", email: "k7wq2m9x4d@privaterelay.appleid.com", createdAt: DemoSeed.ago(48 * 1440)),
+            LinkedSignIn(id: demoID(.made, 9012), provider: "google", email: user.email, createdAt: DemoSeed.ago(190 * 1440)),
         ]
         return account
     }
@@ -114,6 +120,21 @@ extension DemoBackend {
             return .some(nil)
         }
 
+        // Sign-in email: the new address waits for its link.
+        if call.match("GET", "me/email") != nil { return .some(encode(EmailChange(email: world.user.email, pendingEmail: world.account.pendingEmail))) }
+        if call.match("POST", "me/email") != nil {
+            let email = (call.string("email") ?? "").trimmingCharacters(in: .whitespaces).lowercased()
+            if (call.string("password") ?? "wrong password") == "wrong password" { throw Failure(status: 401, code: "invalid_credentials", detail: "Your password is incorrect.") }
+            if !email.contains("@") { throw Failure(status: 422, code: "invalid_email", detail: "Enter a valid email address.") }
+            if email == world.user.email.lowercased() { throw Failure(status: 422, code: "email_unchanged", detail: "This is already the account's email address.") }
+            world.account.pendingEmail = email
+            return .some(encode(EmailChange(email: world.user.email, pendingEmail: email, expiresAt: .now.addingTimeInterval(86400))))
+        }
+        if call.match("DELETE", "me/email") != nil {
+            world.account.pendingEmail = nil
+            return .some(nil)
+        }
+
         // Passkeys.
         if call.match("GET", "me/passkeys") != nil { return .some(encode(ListBody(data: world.account.passkeys))) }
         if call.match("POST", "me/passkeys/register/begin") != nil {
@@ -140,6 +161,13 @@ extension DemoBackend {
         }
         if let id = call.match("DELETE", "me/passkeys/*")?.first {
             world.account.passkeys.removeAll { $0.id == id }
+            return .some(nil)
+        }
+
+        // Linked sign-ins.
+        if call.match("GET", "me/identities") != nil { return .some(encode(world.account.identities)) }
+        if let id = call.match("DELETE", "me/identities/*")?.first {
+            world.account.identities.removeAll { $0.id == id }
             return .some(nil)
         }
 

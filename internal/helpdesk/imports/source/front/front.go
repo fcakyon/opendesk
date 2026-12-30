@@ -45,6 +45,7 @@ type front struct {
 	opts source.Options
 	api  *source.Client // api2.frontapp.com, or Options.BaseURL in tests
 	auth func(*http.Request)
+	copy *localCopy // what a first run read, kept to resume from; nil without one
 
 	mu    sync.Mutex
 	hosts map[string]*source.Client // <company>.api.frontapp.com, from next links and files
@@ -67,6 +68,10 @@ func New(c source.Credentials, o source.Options) (source.Source, error) {
 	p := &pacer{}
 	s.api.HTTP = paced(s.api.HTTP, p)
 	s.api.Files = paced(s.api.Files, p)
+	if o.Copy.Dir != "" {
+		s.copy = newLocalCopy(o.Copy)
+		s.api.HTTP.Transport = &copyTransport{c: s.copy, next: s.api.HTTP.Transport}
+	}
 	s.api.Auth = s.auth
 	s.opts = source.Options{Dev: o.Dev, HTTP: s.api.HTTP, Files: s.api.Files}
 	return s, nil
@@ -758,7 +763,10 @@ func (s *front) Download(ctx context.Context, a source.Attachment) (io.ReadClose
 	if err != nil {
 		return nil, err
 	}
-	return c.Open(ctx, a.URL)
+	if s.copy == nil {
+		return c.Open(ctx, a.URL)
+	}
+	return s.copy.file(a.URL, func() (io.ReadCloser, error) { return c.Open(ctx, a.URL) })
 }
 
 // moved says Front answered with a redirect, which it does for a conversation merged

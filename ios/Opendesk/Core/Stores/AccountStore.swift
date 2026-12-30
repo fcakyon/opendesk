@@ -31,12 +31,16 @@ final class AccountStore {
     private(set) var avatarBusy = false
 
     // Security (set by AccountSecurity.swift)
+    var emailChange: EmailChange?
     var sessions: [SessionInfo] = []
     var sessionsLoaded = false
     var sessionsError: String?
     var passkeys: [Passkey] = []
     var passkeysLoaded = false
     var passkeysError: String?
+    var identities: [LinkedSignIn] = []
+    var identitiesLoaded = false
+    var identitiesError: String?
     var reauthPrompt: ReauthPrompt?
 
     // Library (set by AccountLibrary.swift)

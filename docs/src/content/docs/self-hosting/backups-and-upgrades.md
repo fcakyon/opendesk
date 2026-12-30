@@ -20,7 +20,7 @@ description: Back up and restore a self-hosted opendesk, move between releases, 
 This writes `backups/<UTC time>/` (or under `dir`) containing:
 
 - `db.dump`: a `pg_dump` in custom format
-- `data.tar.gz`: the opendesk data volume
+- `data.tar.gz`: the opendesk data volume, without `imports/` (what a running Front import keeps to resume from; after a restore it reads Front again)
 - `env`: a copy of `.env`
 - `VERSION`: the running release
 - `SHA256SUMS`: a checksum of each file, which `restore` checks before it changes anything

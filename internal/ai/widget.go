@@ -175,9 +175,21 @@ func (ac *agentConv) input(wid, tid uuid.UUID, pageURL string) agentInput {
 		query: agentQuery(ac.texts, ac.burst), pageURL: pageURL, visitor: ac.visitor}
 }
 
+// chatRule is the rule that hands a chat off before the agent answers its latest message
+// (hd.HandoffRule*), or "" when the agent answers it.
+func chatRule(set hd.AISettings, latest string, replies int) string {
+	switch {
+	case set.WidgetHandoffVisitorRequest && wantsPerson.MatchString(latest):
+		return hd.HandoffRuleVisitor
+	case set.ReplyLimitReached(replies):
+		return hd.HandoffRuleReplyLimit
+	}
+	return ""
+}
+
 // WidgetAnswer replies to the visitor's latest messages, hands off, or does nothing.
 // It replies at most once per message and only while the message is the latest.
-func (s *Service) WidgetAnswer(ctx context.Context, a jobs.AIWidgetAnswerArgs) error {
+func (s *Service) WidgetAnswer(ctx context.Context, a jobs.AIWidgetAnswerArgs) (err error) {
 	var handled bool
 	if err := s.d.DB.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM ai_widget_answers WHERE message_id = $1)`, a.MessageID).Scan(&handled); err != nil || handled {
 		return err
@@ -194,11 +206,8 @@ func (s *Service) WidgetAnswer(ctx context.Context, a jobs.AIWidgetAnswerArgs) e
 	if last.ID != a.MessageID || last.Direction != "inbound" {
 		return nil // the visitor wrote again (that job replies) or someone replied
 	}
-	if wantsPerson.MatchString(messageText(last)) {
-		return s.handoffWithLine(ctx, ac, a, hd.HandoffRuleVisitor)
-	}
-	if ac.replies >= max(ac.set.WidgetMaxReplies, 1) {
-		return s.handoffWithLine(ctx, ac, a, hd.HandoffRuleReplyLimit)
+	if rule := chatRule(ac.set, messageText(last), ac.replies); rule != "" {
+		return s.handoffWithLine(ctx, ac, a, rule)
 	}
 	if capped, err := s.agentCapped(ctx, a.WorkspaceID, ac.set); err != nil || capped {
 		if capped {
@@ -206,9 +215,11 @@ func (s *Service) WidgetAnswer(ctx context.Context, a jobs.AIWidgetAnswerArgs) e
 		}
 		return err
 	}
+	finish := s.startWork(ctx, a.WorkspaceID, a.TicketID, workReply, "", ac.bot.Ref())
+	defer func() { finish(err != nil) }()
 	in := ac.input(a.WorkspaceID, a.TicketID, a.PageURL)
-	if s.jevFor(ctx, a.WorkspaceID) {
-		human, err := s.needsHuman(ctx, a.WorkspaceID, a.TicketID, msgs)
+	if ac.set.WidgetHandoffNeedsHuman && s.jevFor(ctx, a.WorkspaceID) {
+		human, err := s.needsHuman(ctx, a.WorkspaceID, &a.TicketID, "answer_check", msgs)
 		if err != nil && !skippable(err) {
 			return err
 		}
@@ -219,7 +230,7 @@ func (s *Service) WidgetAnswer(ctx context.Context, a jobs.AIWidgetAnswerArgs) e
 
 // WidgetAction runs a confirmed action's tool, records the outcome and lets the agent
 // continue; a declined action only continues.
-func (s *Service) WidgetAction(ctx context.Context, a jobs.AIWidgetActionArgs) error {
+func (s *Service) WidgetAction(ctx context.Context, a jobs.AIWidgetActionArgs) (err error) {
 	var (
 		serverID  uuid.UUID
 		messageID *uuid.UUID
@@ -228,7 +239,7 @@ func (s *Service) WidgetAction(ctx context.Context, a jobs.AIWidgetActionArgs) e
 		sealed    []byte
 		status    string
 	)
-	err := s.d.DB.Pool.QueryRow(ctx, `SELECT server_id, message_id, tool, title, args, status FROM ai_widget_actions
+	err = s.d.DB.Pool.QueryRow(ctx, `SELECT server_id, message_id, tool, title, args, status FROM ai_widget_actions
 		WHERE workspace_id = $1 AND ticket_id = $2 AND id = $3`, a.WorkspaceID, a.TicketID, a.ActionID).
 		Scan(&serverID, &messageID, &tool, &title, &sealed, &status)
 	if db.IsNotFound(err) {
@@ -243,6 +254,10 @@ func (s *Service) WidgetAction(ctx context.Context, a jobs.AIWidgetActionArgs) e
 			s.finishAction(ctx, a, tool, "failed")
 		}
 		return err
+	}
+	if ac != nil && (a.Confirmed && status == "running" || !a.Confirmed && status == "declined") {
+		finish := s.startWork(ctx, a.WorkspaceID, a.TicketID, workAction, title, ac.bot.Ref())
+		defer func() { finish(err != nil) }()
 	}
 	result := ""
 	switch {
@@ -381,10 +396,6 @@ func (s *Service) replyAndPost(ctx context.Context, in agentInput, trigger uuid.
 	if err != nil {
 		live.end(nil, nil, false)
 		return err
-	}
-	if in.handOver {
-		res.Handoff, res.Action = true, nil
-		res.HandoffRule = in.handRule
 	}
 	messageID, actionID, err := s.postReply(ctx, in, trigger, res)
 	if errors.Is(err, errStale) {
@@ -572,9 +583,9 @@ func (s *Service) handoff(ctx context.Context, wid, tid, mid uuid.UUID, bot hd.H
 	return err
 }
 
-// agentCapped reports whether the agent used its monthly cap, notifying owners and
-// admins the first time each month.
-func (s *Service) agentCapped(ctx context.Context, wid uuid.UUID, set hd.AISettings) (bool, error) {
+// agentCapReached reports whether the agent's features used the monthly cap
+// (widget_monthly_cap_usd) this calendar month (UTC), with no other effect.
+func (s *Service) agentCapReached(ctx context.Context, wid uuid.UUID, set hd.AISettings) (bool, error) {
 	if set.WidgetMonthlyCapUSD <= 0 {
 		return false, nil
 	}
@@ -585,9 +596,17 @@ func (s *Service) agentCapped(ctx context.Context, wid uuid.UUID, set hd.AISetti
 		WHERE workspace_id = $1 AND feature = ANY($2) AND created_at >= $3`, wid, agentFeatures, month).Scan(&used); err != nil {
 		return false, err
 	}
-	if used < plan.FromUSD(set.WidgetMonthlyCapUSD) {
-		return false, nil
+	return used >= plan.FromUSD(set.WidgetMonthlyCapUSD), nil
+}
+
+// agentCapped reports whether the agent used its monthly cap, notifying owners and
+// admins the first time each month.
+func (s *Service) agentCapped(ctx context.Context, wid uuid.UUID, set hd.AISettings) (bool, error) {
+	if reached, err := s.agentCapReached(ctx, wid, set); err != nil || !reached {
+		return false, err
 	}
+	month := time.Now().UTC()
+	month = time.Date(month.Year(), month.Month(), 1, 0, 0, 0, 0, time.UTC)
 	err := s.d.DB.Tx(ctx, func(tx pgx.Tx) error {
 		// One notification a month: the advisory lock serializes concurrent jobs.
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('ai_cap:' || $1::text, 0))`, wid); err != nil {
@@ -620,7 +639,7 @@ func (s *Service) agentCapped(ctx context.Context, wid uuid.UUID, set hd.AISetti
 }
 
 // needsHuman asks Jev whether the visitor needs a person on the team.
-func (s *Service) needsHuman(ctx context.Context, wid, tid uuid.UUID, msgs []domain.Message) (bool, error) {
+func (s *Service) needsHuman(ctx context.Context, wid uuid.UUID, tid *uuid.UUID, feature string, msgs []domain.Message) (bool, error) {
 	recent := msgs
 	if len(recent) > 6 {
 		recent = recent[len(recent)-6:]
@@ -639,7 +658,7 @@ func (s *Service) needsHuman(ctx context.Context, wid, tid uuid.UUID, msgs []dom
 			"They ask for a person, need an exception, a refund decision or a judgement call, or are upset.",
 			"An assistant with the company's help content and tools can handle it."),
 	}
-	c := s.newCall(wid, nil, &tid, "answer_check")
+	c := s.newCall(wid, nil, tid, feature)
 	res, err := c.decide(ctx, decide.Request{State: state, Questions: qs})
 	if err != nil {
 		return false, err

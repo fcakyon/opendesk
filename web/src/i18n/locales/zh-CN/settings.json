@@ -171,7 +171,8 @@
       "admins": "管理员",
       "agents": "客服",
       "viewers": "查看者",
-      "invited": "已邀请"
+      "invited": "已邀请",
+      "noTwoFactor": "无 2FA"
     },
     "invites": {
       "title": "待处理的邀请",
@@ -191,6 +192,12 @@
       "actions": "{{email}} 邀请的操作"
     },
     "inviteDialog": {
+      "setup": "使用同事的设置",
+      "defaultSetup": "使用工作区默认设置",
+      "findTeammate": "查找同事",
+      "sidebar": "侧边栏布局和共享收藏",
+      "limit": "工单分配上限为 {{limit}}",
+      "setupHint": "所选团队包括其共享邮件和视图。不会复制私人团队、个人邮件、签名或权限。",
       "description": "对方会收到一封包含加入链接的邮件。你也可以从待处理的邀请中复制链接。链接 7 天后过期。",
       "send": "发送邀请",
       "emails": "邮箱地址",
@@ -213,7 +220,11 @@
       "off": "不能删除任何消息",
       "own": "只能删除自己的备注",
       "all": "可以删除任何客服的备注和回复"
-    }
+    },
+    "twoFactorOn": "2FA",
+    "twoFactorOff": "无 2FA",
+    "twoFactorOnHint": "使用身份验证器应用或通行密钥登录",
+    "twoFactorOffHint": "尚未设置身份验证器应用或通行密钥"
   },
   "teams": {
     "title": "团队",
@@ -264,6 +275,17 @@
     "emailUnverified": "验证邮箱后才能接收通知。",
     "verified": "已验证",
     "resend": "重新发送验证",
+    "changeEmail": {
+      "change": "更改",
+      "title": "更改登录邮箱",
+      "description": "我们会向新地址发送一个链接。在 24 小时内打开该链接后，你的账户就会改用新地址。在此之前，请继续使用 {{email}} 登录。",
+      "newEmail": "新邮箱",
+      "send": "发送链接",
+      "sent": "请打开我们发送到 {{email}} 的链接",
+      "pending": "正在等待你打开我们发送到 {{email}} 的链接。",
+      "cancel": "取消更改",
+      "cancelled": "你的邮箱保持不变"
+    },
     "appearance": "外观",
     "appearanceHint": "仅对此浏览器生效。",
     "conversation": {
@@ -456,7 +478,7 @@
     "domainLogosHint": "从各公司的网站获取其Logo。",
     "subjectNumber": "主题中的工单编号",
     "subjectNumberOn": "发给客户的邮件会在主题末尾带上工单编号，例如 [#1042]。回复会通过此标记以及邮件线程匹配到对应工单。",
-    "subjectNumberOff": "主题中不带工单编号发送，回复通过邮件线程匹配到对应工单。开启会话的那封邮件，例如客服创建工单后的第一封邮件，在邮箱以会改变邮件 ID 的方式发送时仍会保留编号（Microsoft、部分 Google 连接、Amazon SES），这样客户的回复总能找到对应的工单。",
+    "subjectNumberOff": "主题中不带工单编号发送，回复通过邮件线程匹配到对应工单。开启会话的那封邮件，例如客服创建工单后的第一封邮件，在邮箱以会改变邮件 ID 的方式发送时仍会保留编号（Microsoft、部分 Google 连接、Amazon SES、Mailkube），这样客户的回复总能找到对应的工单。",
     "reports": "报表",
     "onlineTime": "客服在线时长",
     "onlineTimeOn": "记录每位成员在状态为在线时打开 opendesk 的时长，用于报表 → 客服。如果记录该时长需要团队同意或劳资协议同意，请关闭此项。",
@@ -470,8 +492,16 @@
     "undoSendChatHint": "聊天回复会等待这段时间才对客户可见。默认关闭，以保持聊天实时。",
     "undoOff": "关闭",
     "undoSeconds": "{{n}} 秒",
+    "chatWaitingAlerts": "聊天等待提醒",
+    "chatWaitingAlertsHint": "选择哪些聊天会向团队显示等待计时并触发实时提醒。工单分配和常规通知不受影响。",
+    "chatWaitingAll": "所有聊天",
+    "chatWaitingExceptHandoffs": "AI 转人工的聊天除外",
+    "chatWaitingOff": "关闭",
     "snoozePresets": "稍后处理选项",
     "snoozePresetsHint": "工单和邮件中的稍后处理菜单按此顺序提供的选项，使用每位客服自己的时间。客服仍可选择其他日期和时间。",
+    "snoozeHides": "隐藏稍后处理的工单",
+    "snoozeHidesOn": "稍后处理的工单在唤醒前会离开所有列表和计数，并在“稍后处理”文件夹中等待。搜索和全部工单仍能找到它。",
+    "snoozeHidesOff": "稍后处理的工单在唤醒前仍以暂停状态留在列表中。",
     "snoozeKind": "时间类型",
     "snoozeKindHours": "… 小时后",
     "snoozeKindDays": "… 天后",
@@ -493,7 +523,16 @@
     "collabReplyTo": "回复的去向",
     "collabReplyToHint": "这类回复的 Reply-To，除非成员另选。其地址：回复会发往邮件发出的地址，并从那里回到工单。工单的地址：回复会像普通邮件一样发往团队的地址。",
     "collabReplyToAddress": "其地址",
-    "collabReplyToMailbox": "工单的地址"
+    "collabReplyToMailbox": "工单的地址",
+    "security": "安全",
+    "securityHint": "成员必须如何登录此工作区。",
+    "requireTwoFactor": "要求双重身份验证",
+    "requireTwoFactorHint": "没有身份验证器应用或通行密钥的成员，需要先设置一个才能打开此工作区。API 密钥和聊天小组件不受影响。",
+    "requireTwoFactorOwnerOnly": "只有工作区所有者可以更改此设置。",
+    "requireTwoFactorOwnerFirst": "请先为你自己的账户开启双重身份验证。",
+    "requireTwoFactorSetUp": "去设置",
+    "requireTwoFactorOn": "现在要求双重身份验证",
+    "requireTwoFactorOff": "不再要求双重身份验证"
   },
   "display": {
     "title": "状态和优先级",

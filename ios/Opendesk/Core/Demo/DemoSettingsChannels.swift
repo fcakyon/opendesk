@@ -114,7 +114,7 @@ struct DemoChannelSettings: Sendable {
 
     private static func widgetSettings(color: String, greeting: String, intro: String, title: String) -> DemoChannelObject {
         [
-            "enabled": .bool(true), "greeting": .string(greeting), "intro": .string(intro), "chat_welcome": .bool(true),
+            "enabled": .bool(true), "greeting": .string(greeting), "intro": .string(intro), "chat_welcome": .bool(true), "talk_to_person": .bool(true),
             "require_email": .bool(false), "allowed_origins": .array([]), "color": .string(color), "theme": .string("auto"),
             "position": .string("right"), "offset_x": jn(20), "offset_y": jn(20), "launcher": .string("icon"),
             "launcher_label": .string(""), "radius": .string("soft"), "title": .string(title), "subtitle": .string("We usually answer within a few minutes"),
@@ -225,7 +225,7 @@ struct DemoChannelSettings: Sendable {
             "id": .string(channelID(ChannelKind.phone, 1)), "provider": .string("aircall"), "name": .string("Support line"),
             "account_name": .string("Margin GmbH"), "status": .string("connected"), "last_error": .string(""),
             "health_status": .string("healthy"), "health_code": .string(""), "health_detail": .string(""),
-            "reuse_days": jn(7), "assign_answered": .bool(true), "insight_cards": .bool(true), "last_event_at": jago(38), "webhook_url": .null,
+            "reuse_days": jn(7), "outbound_tickets": .string("new"), "assign_answered": .bool(true), "insight_cards": .bool(true), "last_event_at": jago(38), "webhook_url": .null,
         ]]
 
         // Support channels: Slack with two channels.
@@ -639,7 +639,7 @@ extension DemoBackend {
                 "account_name": .string(manual ? "Margin B.V." : "Margin GmbH"), "status": .string("connected"), "last_error": .string(""),
                 "health_status": .string(manual ? "action_required" : "healthy"), "health_code": .string(manual ? "webhook_missing" : ""),
                 "health_detail": .string(manual ? "Add the webhook address in Voys to start receiving calls." : ""),
-                "reuse_days": jn(7), "assign_answered": .bool(true), "insight_cards": .bool(!manual), "last_event_at": .null,
+                "reuse_days": jn(7), "outbound_tickets": .string("new"), "assign_answered": .bool(true), "insight_cards": .bool(!manual), "last_event_at": .null,
                 "webhook_url": manual ? .string("https://api.opendesk.sh/v1/phone/webhooks/\(id)") : .null,
             ]
             ws.settings.channels.phoneConnections.append(connection)

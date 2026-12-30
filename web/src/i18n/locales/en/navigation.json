@@ -104,6 +104,7 @@
     "pending": "Pending",
     "solved": "Solved",
     "spam": "Spam",
+    "snoozed": "Snoozed",
     "all": "All tickets"
   },
   "groups": {
@@ -111,6 +112,8 @@
     "workspace": "Workspace",
     "inbox": "Inbox",
     "channels": "Channels",
+    "tickets": "Tickets",
+    "mail": "Mail",
     "ai": "AI",
     "developers": "Developers",
     "admin": "Admin"

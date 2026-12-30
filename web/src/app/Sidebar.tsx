@@ -10,7 +10,7 @@ import { SidebarRow, useRowEdit } from "@/components/collab/SidebarRow";
 import { useBuiltinSectionEdit } from "@/components/collab/SectionMenu";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { BarChart3, BookOpen, Check, ChevronRight, ChevronsUpDown, CircleCheck, CircleDashed, Clock, Copy, EyeOff, Inbox, Layers, Keyboard, Lock, LogOut, Monitor, Moon, NotebookText, PanelLeftClose, PanelLeftOpen, Pencil, PencilRuler, Plus, Server, Settings, ShieldAlert, SlidersHorizontal, Sun, User, UserPlus, Users } from "lucide-react";
+import { AlarmClock, BarChart3, BookOpen, Check, ChevronRight, ChevronsUpDown, CircleCheck, CircleDashed, Clock, Copy, EyeOff, Inbox, Layers, Keyboard, Lock, LogOut, Monitor, Moon, NotebookText, PanelLeftClose, PanelLeftOpen, Pencil, PencilRuler, Plus, Server, Settings, ShieldAlert, SlidersHorizontal, Sun, User, UserPlus, Users } from "lucide-react";
 import { DropdownMenu as M } from "radix-ui";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { Fragment, lazy, Suspense, useEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
@@ -19,6 +19,7 @@ import { useShownPrefs } from "@/components/spaces/arranged";
 import { iconOf, nameOf } from "@/lib/collab/sidebarPrefs";
 import { RowEmoji } from "@/components/spaces/rows";
 import { useTranslation } from "react-i18next";
+import { i18n } from "@/i18n";
 import { ChecklistMini, ProgressRing, stepsLeft } from "@/components/onboarding/Checklist";
 import { useUrgentChats, useWaitingFor } from "@/components/tickets/useUrgentChats";
 import { useNow } from "@/lib/useNow";
@@ -36,7 +37,7 @@ import { dur, ease } from "@/lib/motion";
 import type { Team, TicketCounts, View } from "@/lib/api/types";
 import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
-import { folders, type FolderId } from "@/lib/folders";
+import { useTicketFolders, type FolderId } from "@/lib/folders";
 import { useAI } from "@/lib/ai";
 import { useDismissOnboarding, useSetAvailability } from "@/lib/pictures";
 import { q } from "@/lib/queries";
@@ -83,6 +84,7 @@ const folderIcons: Record<FolderId, ReactNode> = {
   pending: <Clock />,
   solved: <CircleCheck />,
   spam: <ShieldAlert />,
+  snoozed: <AlarmClock />,
   all: <Layers />,
 };
 
@@ -121,7 +123,7 @@ function WaitingChats({ rail }: { rail: boolean }) {
               <WaitDot size="size-2" />
             </span>
             <span className="min-w-0 flex-1 truncate">{t("nav.waitingShort", { count: urgent.length })}</span>
-            <span className="mono ml-auto shrink-0 text-[11px] font-semibold tabular-nums">{time}</span>
+            <span className="mono ms-auto shrink-0 text-[11px] font-semibold tabular-nums">{time}</span>
           </>
         )}
       </button>
@@ -201,7 +203,7 @@ function TeamRow({
         </Label>
         <WaitingBadge n={waiting} rail={rail} />
         {n !== undefined && n > 0 && <Count n={n} rail={rail} />}
-        {rail && n !== undefined && n > 0 && <span className="absolute right-1 top-1 size-1.5 rounded-full bg-fg ring-2 ring-chrome" />}
+        {rail && n !== undefined && n > 0 && <span className="absolute end-1 top-1 size-1.5 rounded-full bg-fg ring-2 ring-chrome" />}
       </>)}
         aria-label={rail ? name : undefined}
         title={rail ? undefined : title}
@@ -292,7 +294,7 @@ function TeamsSection({ rail, drawer, first, counts, hidden = NONE, rp, order }:
         <Picker
           open={switcher}
           onOpenChange={setSwitcher}
-          side="right"
+          side={i18n.dir() === "rtl" ? "left" : "right"}
           width={260}
           placeholder={t("nav.switchTeam")}
           value={null}
@@ -327,11 +329,11 @@ function TeamsSection({ rail, drawer, first, counts, hidden = NONE, rp, order }:
           onClick={toggleOthers}
           className={cn(rowBase, rowShape(rail), rowIdle, "text-fg-3")}
         >
-          <ChevronRight className={cn("transition-transform duration-150 motion-reduce:transition-none", othersOpen && "rotate-90")} />
+          <ChevronRight className={cn("transition-transform duration-150 motion-reduce:transition-none", othersOpen ? "rotate-90" : "rtl:rotate-180")} />
           <Label rail={rail}>{t("nav.otherTeams")}</Label>
           {/* Folded away: their waiting chats still show here. */}
           {!othersOpen && <WaitingBadge n={others.reduce((sum, x) => sum + waitingFor({ kind: "team", id: x.id }), 0)} rail={rail} />}
-          <span className="mono ml-auto text-[11px] text-fg-4">{others.length}</span>
+          <span className="mono ms-auto text-[11px] text-fg-4">{others.length}</span>
         </button>
       )}
       {(othersOpen || (rail && !mine.length)) && others.map((x) => row(x, true))}
@@ -409,6 +411,7 @@ function BuiltinSection({ id, first, rail, drawer }: { id: SidebarSectionId; fir
   const rp: RowPrefs = { prefs };
   const shown = (key: string, section: SidebarSectionId, nums: BadgeNumbers) => pickCount(badgeFor(prefs, key, section, "ticket"), nums);
   const waitingFor = useWaitingFor();
+  const folders = useTicketFolders();
   // Tickets off: its folders, teams and views are not there; Mail and the rest stay.
   if (!products.tickets && (id === "inbox" || id === "teams" || id === "views")) return null;
   switch (id) {
@@ -466,7 +469,7 @@ function BuiltinSection({ id, first, rail, drawer }: { id: SidebarSectionId; fir
                 <WaitingBadge n={waitingFor({ kind: "ticket_folder", id: f.id })} rail={rail} />
                 <Count n={n} rail={rail} />
                 {rail && f.id === "unassigned" && (n ?? 0) > 0 && (
-                  <span className="absolute right-1 top-1 size-1.5 rounded-full bg-fg ring-2 ring-chrome" />
+                  <span className="absolute end-1 top-1 size-1.5 rounded-full bg-fg ring-2 ring-chrome" />
                 )}
               </>)}
                 aria-label={rail ? folderName : undefined}
@@ -542,7 +545,7 @@ function BuiltinSection({ id, first, rail, drawer }: { id: SidebarSectionId; fir
                   <Link
                     to="/views/$viewId/{-$ticketId}"
                     params={{ viewId: v.id, ticketId: undefined }}
-                    className={cn(rowBase, rowShape(rail), rowIdle, nested && "pl-[22px]")}
+                    className={cn(rowBase, rowShape(rail), rowIdle, nested && "ps-[22px]")}
                     {...litLink(who, `view:${v.id}`, "views", <>
                     {iconOf(prefs, hid.view(v.id)) ? <RowEmoji emoji={iconOf(prefs, hid.view(v.id))!} /> : <ViewIcon icon={v.icon} />}
                     <Label rail={rail}>{vName}</Label>
@@ -728,7 +731,7 @@ export function Sidebar({ drawer }: { drawer?: boolean }) {
         {/* Per workspace: one finished elsewhere never celebrates on switching to it. */}
         <SetupChecklist key={wid} rail={rail} />
         {/* Always in sight: the way into arranging the sidebar. */}
-        <Tooltip content={editing ? tc("edit.doneHint") : tc("edit.customizeHint")} side="right">
+        <Tooltip content={editing ? tc("edit.doneHint") : tc("edit.customizeHint")} side={i18n.dir() === "rtl" ? "left" : "right"}>
           <button
             type="button"
             aria-label={editing ? tc("edit.done") : tc("edit.customize")}
@@ -747,14 +750,14 @@ export function Sidebar({ drawer }: { drawer?: boolean }) {
           </>)}</Link>
         </NavTip>
         {!drawer && (
-          <Tooltip content={rail ? t("nav.expand") : t("nav.collapse")} shortcut="b" side="right">
+          <Tooltip content={rail ? t("nav.expand") : t("nav.collapse")} shortcut="b" side={i18n.dir() === "rtl" ? "left" : "right"}>
             <button
               type="button"
               aria-label={rail ? t("nav.expand") : t("nav.collapse")}
               onClick={() => toggleNav()}
               className={cn(rowBase, rowShape(rail), rowIdle, "hidden md:flex")}
             >
-              {rail ? <PanelLeftOpen /> : <PanelLeftClose />}
+              {rail ? <PanelLeftOpen className="rtl:-scale-x-100" /> : <PanelLeftClose className="rtl:-scale-x-100" />}
               <Label rail={rail}>{t("nav.collapse")}</Label>
             </button>
           </Tooltip>
@@ -819,7 +822,7 @@ export function WorkspaceSwitcher() {
       <MenuTrigger asChild>
         <button
           type="button"
-          className="group flex h-8 min-w-0 max-w-[220px] items-center gap-2 rounded-md pl-1 pr-1.5 text-left outline-none transition-colors hover:bg-chrome-hover focus-visible:shadow-[0_0_0_2px_var(--focus)] data-[state=open]:bg-chrome-hover"
+          className="group flex h-8 min-w-0 max-w-[220px] items-center gap-2 rounded-md ps-1 pe-1.5 text-start outline-none transition-colors hover:bg-chrome-hover focus-visible:shadow-[0_0_0_2px_var(--focus)] data-[state=open]:bg-chrome-hover"
         >
           {waiting ? (
             <span aria-hidden className="skeleton size-6 shrink-0 rounded-md" />
@@ -828,8 +831,8 @@ export function WorkspaceSwitcher() {
           ) : (
             <WorkspaceBadge name={ws.name} logo={ws.avatar_url} size="lg" decorative />
           )}
-          <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-fg">{waiting ? <span className="skeleton block h-2.5 w-20" /> : space ? space.name : ws.name}</span>
-          <ChevronsUpDown className="size-3.5 shrink-0 text-fg-4 transition-colors group-hover:text-fg-2" />
+          <span dir="auto" className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-fg @max-[400px]/appbar:sr-only">{waiting ? <span className="skeleton block h-2.5 w-20" /> : space ? space.name : ws.name}</span>
+          <ChevronsUpDown className="size-3.5 shrink-0 text-fg-4 transition-colors group-hover:text-fg-2 @max-[350px]/appbar:hidden" />
         </button>
       </MenuTrigger>
       <MenuContent align="start" className="max-h-[min(560px,calc(var(--radix-dropdown-menu-content-available-height)/var(--od-zoom,1)))] w-[264px] overflow-y-auto">
@@ -1023,7 +1026,7 @@ function UserMenu({ rail }: { rail: boolean }) {
           type="button"
           aria-label={t("account.menu")}
           className={cn(
-            "my-2 flex items-center rounded-md text-left outline-none transition-[width,background-color] duration-200 hover:bg-chrome-hover focus-visible:shadow-[0_0_0_2px_var(--focus)] data-[state=open]:bg-chrome-hover",
+            "my-2 flex items-center rounded-md text-start outline-none transition-[width,background-color] duration-200 hover:bg-chrome-hover focus-visible:shadow-[0_0_0_2px_var(--focus)] data-[state=open]:bg-chrome-hover",
             rail ? "mx-3 w-8 justify-center py-0.5" : "mx-2.5 w-[calc(100%-1.25rem)] gap-2.5 px-1.5 py-1",
           )}
         >
@@ -1042,7 +1045,7 @@ function UserMenu({ rail }: { rail: boolean }) {
           <div className="mono truncate text-[11px] text-fg-3">{user.email}</div>
         </div>
         <MenuSeparator />
-        <div className="flex h-8 items-center justify-between gap-3 pl-2 pr-0.5">
+        <div className="flex h-8 items-center justify-between gap-3 ps-2 pe-0.5">
           <span className="text-[12.5px] text-fg">{t("theme.title")}</span>
           <ThemeSwitch />
         </div>

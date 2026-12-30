@@ -46,11 +46,28 @@ const (
 )
 
 // aiDraftSQL is the predicate of a conversation (alias t) holding a draft an AI client saved
-// last: a person who saves it takes it over and clears ai_api_key_id.
-const aiDraftSQL = `EXISTS (SELECT 1 FROM collab_messages xm WHERE xm.thread_id = t.id AND xm.draft AND xm.ai_api_key_id IS NOT NULL)`
+// last: a person who saves it takes it over and clears ai_client.
+const aiDraftSQL = `EXISTS (SELECT 1 FROM collab_messages xm WHERE xm.thread_id = t.id AND xm.draft AND xm.ai_client IS NOT NULL)`
 
 // handlingSQL is the predicate of a conversation (alias t) whose account tracks handling.
 const handlingSQL = `EXISTS (SELECT 1 FROM collab_accounts ha WHERE ha.id = t.account_id AND ha.visibility = 'shared' AND ha.handling_enabled)`
+
+// notSnoozedSQL leaves out a conversation (alias t) snoozed on an account that tracks handling:
+// Inbox and Unread hide it until it wakes, as Gmail does (contracts/collab.md "Snooze", GH#728).
+const notSnoozedSQL = `NOT (t.snoozed_until IS NOT NULL AND ` + handlingSQL + `)`
+
+// openSQL is the predicate of a conversation (alias t) that is still open work: what Needs
+// action lists on an account that tracks handling, what is in an inbox on any other
+// (contracts/collab.md "Assigned work", GH#890).
+func openSQL() string {
+	return `((` + boxSQL(BoxNeedsAction, "") + `) OR (NOT ` + handlingSQL + ` AND t.folder_ids && ` + inboxSQL + `
+		AND NOT (t.folder_ids && ` + roleSQL(RoleTrash, RoleSpam) + `)))`
+}
+
+// assignedSQL is the predicate of a conversation (alias t) assigned to the user (SQL parameter u).
+func assignedSQL(u string) string {
+	return `EXISTS (SELECT 1 FROM collab_assignees xa WHERE xa.thread_id = t.id AND xa.user_id = ` + u + `)`
+}
 
 // maxAssignees bounds a conversation's assignees.
 const maxAssignees = 20
@@ -68,7 +85,7 @@ func boxSQL(box, u string) string {
 	workFolders := `t.folder_ids && ` + roleSQL(RoleInbox, RoleSent) + ` AND ` + notJunk
 	switch box {
 	case BoxUnread:
-		return `t.unread AND ` + notJunk
+		return `t.unread AND ` + notJunk + ` AND ` + notSnoozedSQL
 	case BoxStarred:
 		return `t.starred AND NOT (t.folder_ids && ` + roleSQL(RoleTrash) + `)`
 	case BoxSent:
@@ -90,7 +107,7 @@ func boxSQL(box, u string) string {
 	case BoxShared:
 		return `EXISTS (SELECT 1 FROM collab_shares xs WHERE xs.thread_id = t.id) AND ` + notJunk
 	case BoxAssigned:
-		return `EXISTS (SELECT 1 FROM collab_assignees xa WHERE xa.thread_id = t.id AND xa.user_id = ` + u + `) AND ` + notJunk
+		return assignedSQL(u) + ` AND ` + notJunk
 	case BoxMentions:
 		return followedSQL(u) + ` AND ` + notJunk
 	case BoxNeedsAction:
@@ -102,7 +119,7 @@ func boxSQL(box, u string) string {
 		// archived one we wrote last), so their drafts wait for review there too.
 		return aiDraftSQL + ` AND ` + workFolders
 	}
-	return `t.folder_ids && ` + inboxSQL
+	return `t.folder_ids && ` + inboxSQL + ` AND ` + notSnoozedSQL
 }
 
 // categorySQL is the predicate of one inbox tab on collab_threads alias t; k is the key's
@@ -122,10 +139,13 @@ func visibleAccountsSQL(u string) string {
 type listThreadsInput struct {
 	Box       string `query:"box" enum:"inbox,unread,starred,sent,drafts,archive,trash,spam,all,shared,assigned,mentions,needs_action,snoozed,ai_review" default:"inbox"`
 	AccountID string `query:"account_id" doc:"Only this account's conversations"`
+	TeamID    string `query:"team_id" doc:"Visible accounts explicitly shared with this team, or mine for my teams"`
 	FolderID  string `query:"folder_id" doc:"Only this folder's conversations; replaces box"`
 	Q         string `query:"q" maxLength:"200" doc:"Matches each message's subject, sender and text, and the conversation's subject and participants"`
 	To        string `query:"to" maxLength:"254" doc:"Only conversations with this address on them (one of the person's addresses)"`
 	With      string `query:"with" maxLength:"254" doc:"Only conversations with this person on them; without account_id, every conversation the caller sees"`
+	Assignee  string `query:"assignee" maxLength:"64" doc:"me, none or a user id: only conversations assigned to them, or to nobody"`
+	Open      bool   `query:"open" doc:"Only open work: what Needs action lists on an account with handling on, what is in an inbox on any other"`
 	Category  string `query:"category" maxLength:"40" doc:"One tab of the inbox (box=inbox): a category key; primary also lists mail not sorted and accounts not split"`
 	httpx.ListParams
 }
@@ -155,7 +175,7 @@ type CollabCounts struct {
 	Spam map[uuid.UUID]int `json:"spam"`
 }
 
-// CollabBoxCounts are unread conversations; assigned and shared: open ones (in an inbox).
+// CollabBoxCounts are unread conversations; shared: those in an inbox; assigned: the open ones (openSQL).
 type CollabBoxCounts struct {
 	Inbox       int `json:"inbox"`
 	Unread      int `json:"unread"`
@@ -210,6 +230,21 @@ func (s *service) registerThreadRoutes(api huma.API) {
 			if organizationAccounts != nil {
 				where = append(where, `t.account_id = ANY(`+arg(organizationAccounts)+`)`, `t.account_id IN `+visibleAccountsSQL(user()))
 			}
+			if in.TeamID != "" {
+				var team string
+				if in.TeamID == "mine" {
+					team = "sh.team_id IN (SELECT team_id FROM team_members WHERE user_id = " + user() + ")"
+				} else {
+					id, err := parseID(in.TeamID, "Team")
+					if err != nil {
+						return nil, err
+					}
+					team = "sh.team_id = " + arg(id)
+				}
+				where = append(where, `t.account_id IN (SELECT a.id FROM collab_accounts a
+					JOIN collab_shares sh ON sh.account_id = a.id AND sh.workspace_id = $1
+					WHERE a.workspace_id = $1 AND a.visibility = 'shared' AND `+team+` AND `+AccountVisibleSQL("a", user())+`)`)
+			}
 			box := in.Box
 			if box == "" {
 				box = BoxInbox
@@ -249,6 +284,8 @@ func (s *service) registerThreadRoutes(api huma.API) {
 				switch {
 				case accountID != nil:
 					where = append(where, `t.account_id = `+arg(*accountID))
+				case in.TeamID != "":
+					// The team filter already restricts the list to visible accounts.
 				case box == BoxShared || box == BoxAssigned || box == BoxMentions || in.With != "":
 					// A person's conversations include those shared with the caller on their own.
 					where = append(where, threadVisibleSQL("t", user()))
@@ -283,6 +320,22 @@ func (s *service) registerThreadRoutes(api huma.API) {
 			if with := strings.ToLower(strings.TrimSpace(in.With)); with != "" {
 				// @> rather than = ANY, so the addresses index serves it.
 				where = append(where, `t.addresses @> ARRAY[`+arg(with)+`::text]`)
+			}
+			switch in.Assignee {
+			case "":
+			case "none":
+				where = append(where, `NOT EXISTS (SELECT 1 FROM collab_assignees xa WHERE xa.thread_id = t.id)`)
+			case "me":
+				where = append(where, assignedSQL(user()))
+			default:
+				id, err := parseID(in.Assignee, "Member")
+				if err != nil {
+					return nil, err
+				}
+				where = append(where, assignedSQL(arg(id)))
+			}
+			if in.Open {
+				where = append(where, openSQL())
 			}
 			// Newest first; Mentions by what last concerned the caller too (a comment, being followed).
 			order := `t.last_message_at`
@@ -348,7 +401,7 @@ func (s *service) registerThreadRoutes(api huma.API) {
 				if err != nil {
 					return nil, notFound(err, "Conversation")
 				}
-				if _, err := organizedAccount(ctx, s.d.DB.Pool, p, organizationAccounts, t.AccountID); err != nil {
+				if _, err := grantedAccount(ctx, s.d.DB.Pool, p, organizationAccounts, t.AccountID); err != nil {
 					return nil, httpx.Wrap(err)
 				}
 			}
@@ -451,7 +504,7 @@ func (s *service) registerThreadRoutes(api huma.API) {
 				}
 				var a *accountRow
 				if key {
-					a, err = organizedAccount(ctx, s.d.DB.Pool, p, grants, aid)
+					a, err = grantedAccount(ctx, s.d.DB.Pool, p, grants, aid)
 				} else {
 					a, err = loadAccount(ctx, s.d.DB.Pool, p.WorkspaceID, aid)
 				}
@@ -474,7 +527,7 @@ func (s *service) registerThreadRoutes(api huma.API) {
 						if _, err := loadAccountForUpdate(ctx, tx, aid); err != nil {
 							return err
 						}
-						if a, err = organizedAccount(ctx, tx, member, accounts, aid); err != nil {
+						if a, err = grantedAccount(ctx, tx, member, accounts, aid); err != nil {
 							return err
 						}
 						if folder != nil {
@@ -852,23 +905,23 @@ func (s *service) counts(ctx context.Context, q db.Querier, p *auth.Principal) (
 		out.Boxes.Spam += n
 	}
 	err = q.QueryRow(ctx, `SELECT
-		(SELECT count(*) FROM collab_threads t WHERE `+inAccounts+` AND t.unread AND t.folder_ids && `+inboxSQL+`),
+		(SELECT count(*) FROM collab_threads t WHERE `+inAccounts+` AND t.unread AND `+boxSQL(BoxInbox, "$2")+`),
 		(SELECT count(*) FROM collab_threads t WHERE `+inAccounts+` AND `+boxSQL(BoxUnread, "$2")+`),
 		(SELECT count(*) FROM collab_threads t WHERE `+inAccounts+` AND `+boxSQL(BoxDrafts, "$2")+`),
 		(SELECT count(*) FROM collab_threads t WHERE `+inAccounts+` AND `+boxSQL(BoxNeedsAction, "$2")+`),
 		(SELECT count(*) FROM collab_threads t WHERE `+inAccounts+` AND `+boxSQL(BoxSnoozed, "$2")+`),
 		(SELECT count(*) FROM collab_threads t WHERE t.workspace_id = $1 AND `+threadVisibleSQL("t", "$2")+`
 			AND EXISTS (SELECT 1 FROM collab_shares xs WHERE xs.thread_id = t.id) AND t.folder_ids && `+inboxSQL+`),
-		(SELECT count(*) FROM collab_threads t WHERE t.workspace_id = $1
-			AND EXISTS (SELECT 1 FROM collab_assignees xa WHERE xa.thread_id = t.id AND xa.user_id = $2) AND t.folder_ids && `+inboxSQL+`),
+		(SELECT count(*) FROM collab_threads t WHERE t.workspace_id = $1 AND `+assignedSQL("$2")+` AND `+openSQL()+`),
 		(SELECT count(*) FROM collab_threads t WHERE t.workspace_id = $1 AND `+threadVisibleSQL("t", "$2")+` AND `+boxSQL(BoxMentions, "$2")+`)`,
 		p.WorkspaceID, p.UserID).Scan(&out.Boxes.Inbox, &out.Boxes.Unread, &out.Boxes.Drafts, &out.Boxes.NeedsAction, &out.Boxes.Snoozed, &out.Boxes.Shared, &out.Boxes.Assigned,
 		&out.Boxes.Mentions)
 	if err != nil {
 		return out, err
 	}
+	// Snoozed conversations leave the inbox's numbers as they leave its list (GH#728); folders keep them.
 	rows, err = q.Query(ctx, `SELECT t.account_id, count(*) FROM collab_threads t WHERE `+inAccounts+` AND t.unread
-		AND t.folder_ids && `+inboxSQL+` GROUP BY t.account_id`, p.WorkspaceID, p.UserID)
+		AND `+boxSQL(BoxInbox, "$2")+` GROUP BY t.account_id`, p.WorkspaceID, p.UserID)
 	if err != nil {
 		return out, err
 	}
@@ -883,8 +936,7 @@ func (s *service) counts(ctx context.Context, q db.Querier, p *auth.Principal) (
 	if out.Folders, err = collectCounts(rows); err != nil {
 		return out, err
 	}
-	rows, err = q.Query(ctx, `SELECT t.account_id, count(*) FROM collab_threads t WHERE t.workspace_id = $1
-		AND EXISTS (SELECT 1 FROM collab_assignees xa WHERE xa.thread_id = t.id AND xa.user_id = $2) AND t.folder_ids && `+inboxSQL+`
+	rows, err = q.Query(ctx, `SELECT t.account_id, count(*) FROM collab_threads t WHERE t.workspace_id = $1 AND `+assignedSQL("$2")+` AND `+openSQL()+`
 		GROUP BY t.account_id`, p.WorkspaceID, p.UserID)
 	if err != nil {
 		return out, err
@@ -894,7 +946,7 @@ func (s *service) counts(ctx context.Context, q db.Querier, p *auth.Principal) (
 	}
 	rows, err = q.Query(ctx, `SELECT t.account_id, CASE WHEN t.category = ANY(a.category_keys) THEN t.category ELSE 'primary' END, count(*)
 		FROM collab_threads t JOIN collab_accounts a ON a.id = t.account_id
-		WHERE `+inAccounts+` AND cardinality(a.category_keys) > 0 AND t.unread AND t.folder_ids && `+inboxSQL+`
+		WHERE `+inAccounts+` AND cardinality(a.category_keys) > 0 AND t.unread AND `+boxSQL(BoxInbox, "$2")+`
 		GROUP BY 1, 2`, p.WorkspaceID, p.UserID)
 	if err != nil {
 		return out, err
@@ -922,7 +974,7 @@ func (s *service) counts(ctx context.Context, q db.Querier, p *auth.Principal) (
 			UNION SELECT a.id, lower(a.email) FROM collab_accounts a WHERE a.workspace_id = $1
 				AND EXISTS (SELECT 1 FROM collab_identities i WHERE i.account_id = a.id)) x
 			ON x.account_id = t.account_id AND t.addresses @> ARRAY[x.email]
-		WHERE `+inAccounts+` AND t.unread AND t.folder_ids && `+inboxSQL+`
+		WHERE `+inAccounts+` AND t.unread AND `+boxSQL(BoxInbox, "$2")+`
 		GROUP BY t.account_id, x.email`, p.WorkspaceID, p.UserID)
 	if err != nil {
 		return out, err

@@ -5,7 +5,7 @@ import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useTranslation } from "react-i18next";
 import { tone } from "@/lib/tones";
 import { create } from "zustand";
-import type { Activity, Mailbox, Member, Message, SavedReply, Thread, Ticket, TicketStatus } from "@/lib/api/types";
+import type { Activity, Mailbox, Member, Message, SavedReply, Thread, Ticket, TicketDraft, TicketStatus } from "@/lib/api/types";
 import { api, type SendMessageBody } from "@/lib/api/endpoints";
 import { q, qk, upsertInList } from "@/lib/queries";
 import { useSession } from "@/lib/session";
@@ -37,7 +37,7 @@ import { useTicketViewers } from "../presence";
 import { useUpdateTicket } from "../useTicketActions";
 import { ComposerAiMenu, ComposerAiStatus, ComposerSources, useComposerAi } from "@/components/ai/ticket/ComposerAi";
 import { SuggestedReplyCard } from "./SuggestedReply";
-import { SharedDraftBar } from "./SharedDraft";
+import { SharedDraftBar, useSaveSharedDraft } from "./SharedDraft";
 import { useReplyDraftSync } from "./replyDraft";
 import { replyRecipient } from "./replyRecipient";
 import { backToNote, deliver, hold, undoSeconds as undoSecondsFor, useUnsent, type Upload } from "./outbox";
@@ -46,6 +46,7 @@ import { mergeReplyActions, ReplyActionChips, replyActionLabels } from "./ReplyA
 import { NoFollowUpSender } from "./NoFollowUpSender";
 import { useWhatsAppTicket, WhatsAppTemplateDialog, WhatsAppWindow, whatsAppWindowOpen } from "./WhatsAppTemplate";
 import { ReplyAllButton, useReplyAll } from "./ReplyAll";
+import { defaultReplyAll, latestInbound } from "./replyAllRecipients";
 import { addressLabel, emailedReplies, followUpMailbox, fromLine, recordedReason, replyAddresses, TeamDot, useTeamsCtx, type TeamsCtx } from "../teams";
 import { AccountDot } from "@/components/collab/bits";
 import { conversationMaxWidth, useConversationWidth } from "@/lib/conversationWidth";
@@ -83,6 +84,8 @@ type Draft = {
   fromNote?: string;
   /** The Cc addresses Reply all added, taken out again by Reply. */
   replyAll?: string[];
+  /** The customer's email this reply was started for: a mailbox with Reply all by default starts it as Reply all once. */
+  replyAllFor?: string;
   /** Saved replies used: their actions apply to the ticket once the message is sent. */
   savedReplyIds?: string[];
 };
@@ -420,18 +423,22 @@ export const Composer = forwardRef<
     },
   }));
 
-  // The ticket's shared draft goes into the reply box; discarding it takes it back out.
+  // The ticket's shared draft goes into the reply box with its files; discarding it takes it back out.
   const takeShared = useCallback(
-    (html: string) => {
-      setDraft({ mode: "reply", html });
-      editor.current?.setHtml(html);
+    (d: TicketDraft) => {
+      setDraft({ mode: "reply", html: d.body_html });
+      editor.current?.setHtml(d.body_html);
+      setUploads(d.attachments.map((a) => ({ key: a.id, file: new File([], a.filename, { type: a.content_type }), status: "done" as const, attachment: a })));
     },
     [setDraft],
   );
   const dropShared = useCallback(() => {
     setDraft({ html: "", savedReplyIds: undefined });
     editor.current?.clear();
+    setUploads([]);
   }, [setDraft]);
+  // Save as shared draft: the reply box's text and files, for the team to edit and send.
+  const saveShared = useSaveSharedDraft(ticket.id);
 
   // My own unsent reply is kept on the server, so it follows me to another device and survives a refresh.
   const ownDraft = useReplyDraftSync({
@@ -444,7 +451,7 @@ export const Composer = forwardRef<
     onRestore: (d, recipients) => {
       // Its recipients and address come back with it; Cc opens when it holds any. Its Cc is its
       // own: Reply all adds to it only when clicked again.
-      setDraft({ mode: "reply", html: d.body_html, ...recipients, replyAll: undefined, showCc: !!(recipients.to || recipients.cc.length || recipients.bcc.length) });
+      setDraft({ mode: "reply", html: d.body_html, ...recipients, replyAll: undefined, replyAllFor: latestInbound(messages)?.id, showCc: !!(recipients.to || recipients.cc.length || recipients.bcc.length) });
       editor.current?.setHtml(d.body_html);
       setUploads(d.attachments.map((a) => ({ key: a.id, file: new File([], a.filename, { type: a.content_type }), status: "done" as const, attachment: a })));
     },
@@ -453,7 +460,7 @@ export const Composer = forwardRef<
   const wasScheduled = useRef(false);
   useEffect(() => {
     if (wasScheduled.current && ownDraft.draft === null && mode === "reply") {
-      setDraft({ html: "", cc: [], bcc: [], replyAll: undefined, savedReplyIds: undefined });
+      setDraft({ html: "", cc: [], bcc: [], replyAll: undefined, replyAllFor: undefined, savedReplyIds: undefined });
       editor.current?.clear();
       setUploads([]);
     }
@@ -507,8 +514,6 @@ export const Composer = forwardRef<
   }, [sent]);
   const phase = sendThread.isPending ? "sending" : sent ? "sent" : "idle";
   const [sentWith, setSentWith] = useState<TicketStatus>();
-  // The send control folds the formatting buttons into one when its finish segment needs the room.
-  const [foldTools, setFoldTools] = useState(false);
 
   // A reply taken back during its undo window comes back here, after anything typed since.
   const unsent = useUnsent((s) => s[ticket.id]);
@@ -603,7 +608,7 @@ export const Composer = forwardRef<
       ownDraft.noteSent();
       uploads.forEach((u) => u.preview && URL.revokeObjectURL(u.preview));
       setUploads([]);
-      setDraft({ html: "", to: undefined, cc: [], bcc: [], replyAll: undefined, showCc: false, mailboxId: undefined, fromAccount: undefined, fromNote: undefined, savedReplyIds: undefined, mode: "reply" });
+      setDraft({ html: "", to: undefined, cc: [], bcc: [], replyAll: undefined, replyAllFor: undefined, showCc: false, mailboxId: undefined, fromAccount: undefined, fromNote: undefined, savedReplyIds: undefined, mode: "reply" });
       editor.current?.clear();
       ai.dismissSources();
       return;
@@ -647,7 +652,7 @@ export const Composer = forwardRef<
     setSentWith(status);
     setSent(true);
     setUploads([]);
-    setDraft({ html: "", to: undefined, cc: [], bcc: [], replyAll: undefined, showCc: false, mailboxId: undefined, fromAccount: undefined, fromNote: undefined, savedReplyIds: undefined, ...(opts.as ? { mode: "reply" } : {}) });
+    setDraft({ html: "", to: undefined, cc: [], bcc: [], replyAll: undefined, replyAllFor: undefined, showCc: false, mailboxId: undefined, fromAccount: undefined, fromNote: undefined, savedReplyIds: undefined, ...(opts.as ? { mode: "reply" } : {}) });
     editor.current?.clear();
     ai.dismissSources();
     // A held reply's toast says what it will do; it sets the status only once it is sent.
@@ -678,6 +683,14 @@ export const Composer = forwardRef<
     bcc: draft.bcc,
     replyAll: draft.replyAll,
   });
+  // A mailbox with Reply all by default starts each new reply as Reply all, once the latest email and
+  // a restored draft are in. Taking people out or switching back to Reply stays the agent's choice.
+  const replyAllDefault = ticket.channel === "email" && mode === "reply" && !disabled && !!teams.mailbox(ticket.mailbox_id)?.reply_all;
+  useEffect(() => {
+    if (!replyAllDefault || !ownDraft.settled || !all.ready || uploads.length > 0) return;
+    const change = defaultReplyAll(useDrafts.getState()[ticket.id] ?? emptyDraft, all.latestId, all.extras);
+    if (change) setDraft(change);
+  }, [replyAllDefault, ownDraft.settled, all.ready, all.latestId, all.extras, uploads.length, ticket.id, setDraft]);
   const recipient = draft.to?.length ? draft.to.join(", ") : (defaultTo ?? ticket.contact?.name ?? t("composer.theCustomer"));
   // One click away in the To row: the customer's address and the Reply-To of their latest email.
   const toSuggestions = useMemo(() => {
@@ -898,7 +911,7 @@ export const Composer = forwardRef<
                 type="button"
                 onClick={() => setDraft({ showCc: true })}
                 disabled={!emailReply || !defaultTo}
-                className="min-w-0 flex-1 truncate text-left text-xs text-fg-3 enabled:hover:text-fg"
+                className="min-w-0 flex-1 truncate text-start text-xs text-fg-3 enabled:hover:text-fg"
               >
                 {t("composer.to")} <span className="mono text-fg-2" data-ph-mask>{recipient}</span>
               </button>
@@ -909,7 +922,7 @@ export const Composer = forwardRef<
                 type="button"
                 onClick={() => setDraft({ showCc: !draft.showCc })}
                 aria-expanded={draft.showCc}
-                className={cn("ml-auto shrink-0 rounded-sm px-1.5 py-0.5 text-xs text-fg-3 transition-colors hover:bg-hover hover:text-fg", draft.showCc && "bg-hover text-fg")}
+                className={cn("ms-auto shrink-0 rounded-sm px-1.5 py-0.5 text-xs text-fg-3 transition-colors hover:bg-hover hover:text-fg", draft.showCc && "bg-hover text-fg")}
               >
                 {t("composer.ccBcc")}
               </button>
@@ -999,7 +1012,6 @@ export const Composer = forwardRef<
                 ) : null
               }
               ariaLabel={note ? t("composer.note") : threadMode ? t("composer.thread") : t("composer.reply")}
-              toolbarFolded={foldTools}
               toolbarEnd={
                 <>
                   {/* Ollie writes from the ticket, so it stays out of what goes to a third party. */}
@@ -1037,12 +1049,15 @@ export const Composer = forwardRef<
                     disabled={!canSend}
                     busy={busyUploads}
                     onSchedule={mode === "reply" && !draft.fromNote ? () => setScheduleOpen(true) : undefined}
+                    onShare={
+                      mode === "reply" && !disabled && !scheduled && !!draft.html && !busyUploads
+                        ? () => void saveShared({ html: draft.html, attachmentIds: uploads.filter((u) => u.status === "done" && u.attachment).map((u) => u.attachment!.id) })
+                        : undefined
+                    }
                     onSend={submit}
                     current={ticket.status}
                     phase={phase}
                     sentWith={sentWith}
-                    folded={foldTools}
-                    onFold={setFoldTools}
                   />
                 </>
               }
@@ -1148,7 +1163,7 @@ function ReplyingAs({
       type="button"
       disabled={!canPick}
       aria-label={t("composer.changeAddress")}
-      className="group flex h-6 min-w-0 max-w-full items-center gap-1.5 rounded-sm px-1.5 text-left text-[12px] outline-none transition-colors hover:bg-hover focus-visible:shadow-[0_0_0_2px_var(--focus)] disabled:pointer-events-none data-[state=open]:bg-hover"
+      className="group flex h-6 min-w-0 max-w-full items-center gap-1.5 rounded-sm px-1.5 text-start text-[12px] outline-none transition-colors hover:bg-hover focus-visible:shadow-[0_0_0_2px_var(--focus)] disabled:pointer-events-none data-[state=open]:bg-hover"
     >
       {personal && <AccountDot color={personal.sender.account.color} className="size-2 shrink-0" />}
       {from ? (

@@ -49,7 +49,7 @@ func errInvalidToken() *httpx.Error {
 }
 
 type coreAuthProvider struct {
-	ID   string `json:"id" enum:"google,microsoft,github,oidc"`
+	ID   string `json:"id" enum:"google,microsoft,github,oidc,apple"`
 	Name string `json:"name"`
 }
 
@@ -65,6 +65,7 @@ type coreAuthConfig struct {
 
 type coreNativeConfig struct {
 	AppAttest bool    `json:"app_attest" doc:"App Attest proofs are accepted in place of Turnstile"`
+	Apple     bool    `json:"apple" doc:"The iPhone app signs in with Apple (POST /v1/auth/apple/native)"`
 	Push      string  `json:"push" enum:"direct,relay,off" doc:"How this instance reaches iPhones"`
 	RelayURL  *string `json:"relay_url" doc:"The push relay origin when push is relay"`
 }
@@ -106,7 +107,7 @@ func (s *svc) registerAuth(api huma.API) {
 			if k := s.d.Cfg.TurnstileSiteKey; k != "" {
 				c.TurnstileSiteKey = &k
 			}
-			c.Native = coreNativeConfig{AppAttest: len(s.d.Cfg.AppAttestAppIDs) > 0, Push: s.d.Cfg.PushMode()}
+			c.Native = coreNativeConfig{AppAttest: len(s.d.Cfg.AppAttestAppIDs) > 0, Apple: s.oauth.apple.native(), Push: s.d.Cfg.PushMode()}
 			if s.push.web != nil {
 				k := s.push.web.Keys.Public
 				c.WebPushKey = &k
@@ -278,7 +279,8 @@ func (s *svc) registerAuth(api huma.API) {
 				if tag.RowsAffected() == 0 {
 					return errInvalidToken()
 				}
-				if _, err := tx.Exec(ctx, `UPDATE one_time_tokens SET used_at = now() WHERE user_id = $1 AND purpose = $2 AND used_at IS NULL`, uid, ottReset); err != nil {
+				// A change of the sign-in email asked for before the reset ends with it.
+				if _, err := spendTokens(ctx, tx, uid, ottReset, ottChangeEmail); err != nil {
 					return err
 				}
 				if err := revokeOtherSessions(ctx, tx, uid, uuid.Nil); err != nil {
@@ -312,11 +314,15 @@ func (s *svc) registerAuth(api huma.API) {
 			}
 			err := s.tx(ctx, func(tx pgx.Tx) error {
 				o, err := consumeOneTime(ctx, tx, ottVerifyEmail, in.Body.Token)
-				if db.IsNotFound(err) || (err == nil && o.UserID == nil) {
-					return errInvalidToken()
+				if db.IsNotFound(err) {
+					// The link may confirm the new address of an account that changes its email.
+					return s.confirmEmailChange(ctx, tx, ri, in.Body.Token)
 				}
 				if err != nil {
 					return err
+				}
+				if o.UserID == nil {
+					return errInvalidToken()
 				}
 				tag, err := tx.Exec(ctx, `UPDATE users SET email_verified_at = COALESCE(email_verified_at, now()), updated_at = now()
 					WHERE id = $1 AND email = $2`, *o.UserID, o.Email)

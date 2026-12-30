@@ -174,7 +174,8 @@
       "admins": "Admins",
       "agents": "Agents",
       "viewers": "Viewers",
-      "invited": "Invited"
+      "invited": "Invited",
+      "noTwoFactor": "Without 2FA"
     },
     "invites": {
       "title": "Pending invitations",
@@ -194,6 +195,12 @@
       "actions": "Actions for the invitation to {{email}}"
     },
     "inviteDialog": {
+      "setup": "Set up like a teammate",
+      "defaultSetup": "Use workspace defaults",
+      "findTeammate": "Find a teammate",
+      "sidebar": "Sidebar layout and shared favorites",
+      "limit": "Ticket assignment limit of {{limit}}",
+      "setupHint": "Selected teams include their shared mail and views. Private teams, personal mail, signatures and permissions stay with the original teammate.",
       "description": "They get an email with a link to join. You can also copy the link from the pending invitations. Links expire after 7 days.",
       "send": "Send invitations",
       "emails": "Email addresses",
@@ -216,7 +223,11 @@
       "off": "Deletes no messages",
       "own": "Deletes their own notes",
       "all": "Deletes any agent’s notes and replies"
-    }
+    },
+    "twoFactorOn": "2FA",
+    "twoFactorOff": "No 2FA",
+    "twoFactorOnHint": "Signs in with an authenticator app or a passkey",
+    "twoFactorOffHint": "Has no authenticator app or passkey yet"
   },
   "teams": {
     "title": "Teams",
@@ -271,6 +282,17 @@
     "emailUnverified": "Verify your email to receive notifications.",
     "verified": "Verified",
     "resend": "Resend verification",
+    "changeEmail": {
+      "change": "Change",
+      "title": "Change your sign-in email",
+      "description": "We send a link to the new address. Your account moves to it when the link is opened, within 24 hours. Until then you sign in with {{email}}.",
+      "newEmail": "New email",
+      "send": "Send the link",
+      "sent": "Open the link we sent to {{email}}",
+      "pending": "Waiting for you to open the link we sent to {{email}}.",
+      "cancel": "Cancel the change",
+      "cancelled": "Your email stays as it is"
+    },
     "appearance": "Appearance",
     "appearanceHint": "Applies to this browser.",
     "conversation": {
@@ -462,7 +484,7 @@
     "domainLogosHint": "Fetches each company's logo from its website.",
     "subjectNumber": "Ticket number in subjects",
     "subjectNumberOn": "Emails to customers end their subject with the ticket number, like [#1042]. Replies are matched to their ticket by this tag as well as by the thread.",
-    "subjectNumberOff": "Subjects are sent without the ticket number, and replies are matched to their ticket by the thread. An email that starts the conversation, such as the first one on a ticket an agent opened, keeps the number when the mailbox sends in a way that changes the email's ID (Microsoft, some Google connections, Amazon SES), so the customer's answer always finds its ticket.",
+    "subjectNumberOff": "Subjects are sent without the ticket number, and replies are matched to their ticket by the thread. An email that starts the conversation, such as the first one on a ticket an agent opened, keeps the number when the mailbox sends in a way that changes the email's ID (Microsoft, some Google connections, Amazon SES, Mailkube), so the customer's answer always finds its ticket.",
     "noteRequired": "Ask for a note when a ticket is set to",
     "noteRequiredNone": "No status",
     "noteRequiredSearch": "Search statuses",
@@ -480,8 +502,16 @@
     "undoSendChatHint": "Chat replies wait this long before the customer sees them. Off by default, so chat stays live.",
     "undoOff": "Off",
     "undoSeconds": "{{n}}s",
+    "chatWaitingAlerts": "Waiting in chat",
+    "chatWaitingAlertsHint": "Choose which chats show wait timers and trigger live alerts for the team. Assignment and regular ticket notifications stay the same.",
+    "chatWaitingAll": "All chats",
+    "chatWaitingExceptHandoffs": "Except AI handoffs",
+    "chatWaitingOff": "Off",
     "snoozePresets": "Snooze options",
     "snoozePresetsHint": "The times the snooze menu offers on tickets and in Mail, in this order, on each agent’s own clock. Agents can still pick any other day and time.",
+    "snoozeHides": "Hide snoozed tickets",
+    "snoozeHidesOn": "A snoozed ticket leaves every list and count until it wakes, and waits in the Snoozed folder. Search and All tickets still find it.",
+    "snoozeHidesOff": "A snoozed ticket stays in its lists as on hold until it wakes.",
     "snoozeKind": "Kind of time",
     "snoozeKindHours": "In … hours",
     "snoozeKindDays": "In … days",
@@ -503,7 +533,16 @@
     "collabReplyTo": "Where answers go",
     "collabReplyToHint": "The Reply-To of such a reply, unless the member picks another. Their address: answers go to the address it was sent from and come back to the ticket from there. The ticket's address: answers go to the team's address like any email.",
     "collabReplyToAddress": "Their address",
-    "collabReplyToMailbox": "The ticket's address"
+    "collabReplyToMailbox": "The ticket's address",
+    "security": "Security",
+    "securityHint": "How members must sign in to this workspace.",
+    "requireTwoFactor": "Require two-factor authentication",
+    "requireTwoFactorHint": "Members without an authenticator app or a passkey are asked to set one up before they can open this workspace. API keys and the chat widget are not affected.",
+    "requireTwoFactorOwnerOnly": "Only the workspace owner can change this.",
+    "requireTwoFactorOwnerFirst": "Turn on two-factor authentication for your own account first.",
+    "requireTwoFactorSetUp": "Set it up",
+    "requireTwoFactorOn": "Two-factor authentication is now required",
+    "requireTwoFactorOff": "Two-factor authentication is no longer required"
   },
   "display": {
     "title": "Statuses and priorities",

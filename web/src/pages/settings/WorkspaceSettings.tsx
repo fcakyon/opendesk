@@ -25,6 +25,7 @@ import { DEFAULT_SNOOZE_PRESETS, sameSnoozePresets, snoozePresets } from "@/comp
 import { SnoozePresetsEditor } from "@/components/settings2/SnoozePresetsEditor";
 import { statusLabel } from "@/components/tickets/bits";
 import { finishWords } from "@/components/tickets/fields";
+import { Select } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "@/components/ui/toast";
 import { ReauthNotice } from "@/components/settings/ReauthNotice";
@@ -33,6 +34,7 @@ import { StarterSpaceSection } from "@/components/spaces/StarterSpaceSection";
 import { useBrands } from "@/components/settings2/teams";
 import { bareUrl, defaultHelpUrl, helpCenterHref } from "@/lib/helpCenter";
 import { api } from "@/lib/api/endpoints";
+import { isApiError } from "@/lib/api/client";
 import type { Priority, TicketStatus, Workspace, WorkspaceSettings as WS } from "@/lib/api/types";
 import { q, qk } from "@/lib/queries";
 import { atLeast, reloadSession, updateWorkspace, useRole, useSession } from "@/lib/session";
@@ -44,7 +46,7 @@ const NOTE_STATUSES = ["pending", "on_hold", "solved", "closed"] as const;
 type DisplaySettings = { status_labels?: Overrides<TicketStatus>; priority_labels?: Overrides<Priority>; send_and_finish_button?: boolean; severity_enabled?: boolean };
 type Draft = {
   name: string;
-  settings: Required<Pick<WS, "tickets_enabled" | "mail_enabled" | "pages_enabled" | "timezone" | "help_center_enabled" | "help_center_title" | "csat_enabled" | "gravatar" | "domain_logos" | "undo_send_seconds" | "undo_send_chat_seconds" | "message_delete" | "collab_ticket_replies" | "collab_ticket_reply_to" | "agent_online_time" | "reports_team_members" | "snooze_presets" | "ticket_number_in_subject" | "note_required_statuses">> & {
+  settings: Required<Pick<WS, "tickets_enabled" | "mail_enabled" | "pages_enabled" | "timezone" | "help_center_enabled" | "help_center_title" | "csat_enabled" | "gravatar" | "domain_logos" | "undo_send_seconds" | "undo_send_chat_seconds" | "chat_waiting_alerts" | "message_delete" | "collab_ticket_replies" | "collab_ticket_reply_to" | "agent_online_time" | "reports_team_members" | "snooze_hides" | "snooze_presets" | "ticket_number_in_subject" | "note_required_statuses">> & {
     brand_color: string;
     locale: string;
     locale_fixed: boolean;
@@ -77,12 +79,14 @@ function toDraft(w: Workspace): Draft {
       locale_fixed: w.settings.locale_fixed ?? false,
       undo_send_seconds: w.settings.undo_send_seconds ?? UNDO_SEND_DEFAULT,
       undo_send_chat_seconds: w.settings.undo_send_chat_seconds ?? UNDO_SEND_CHAT_DEFAULT,
+      chat_waiting_alerts: w.settings.chat_waiting_alerts ?? "all",
       message_delete: w.settings.message_delete ?? "own",
       collab_ticket_replies: w.settings.collab_ticket_replies ?? true,
       collab_ticket_reply_to: w.settings.collab_ticket_reply_to ?? "address",
       agent_online_time: w.settings.agent_online_time ?? true,
       reports_team_members: w.settings.reports_team_members ?? false,
       ticket_number_in_subject: w.settings.ticket_number_in_subject ?? true,
+      snooze_hides: w.settings.snooze_hides ?? false,
       note_required_statuses: w.settings.note_required_statuses ?? [],
       snooze_presets: [...snoozePresets(w.settings)],
     },
@@ -194,7 +198,7 @@ export default function WorkspaceSettings() {
 
   return (
     <SettingsPage title={t("workspace.title")} description={t("workspace.description")}>
-      <fieldset disabled={!canEdit} className="flex flex-col gap-8">
+      <fieldset disabled={!canEdit} className="flex min-w-0 flex-col gap-8">
         <Section>
           <Row label={t("workspace.logo")} description={t("workspace.logoHint")}>
             <ImageUpload
@@ -209,7 +213,7 @@ export default function WorkspaceSettings() {
             />
           </Row>
           <Row label={t("workspace.name")} htmlFor="ws-name">
-            <TextInput id="ws-name" className="w-[280px]" value={draft.name} maxLength={60} onChange={(e) => setDraft({ ...draft, name: e.target.value })} />
+            <TextInput id="ws-name" className="w-[280px] max-w-full" value={draft.name} maxLength={60} onChange={(e) => setDraft({ ...draft, name: e.target.value })} />
           </Row>
           <Row label={t("workspace.url")} description={t("workspace.urlHint")}>
             <span className="mono text-[12.5px] text-fg-2">{ws.slug}</span>
@@ -223,7 +227,7 @@ export default function WorkspaceSettings() {
               width={280}
               align="end"
               trigger={
-                <Button disabled={!canEdit} className="w-[280px] justify-between font-normal" iconRight={<ChevronDown className="size-3.5 text-fg-3" />}>
+                <Button disabled={!canEdit} className="w-[280px] max-w-full justify-between font-normal" iconRight={<ChevronDown className="size-3.5 text-fg-3" />}>
                   <span className="truncate">{draft.settings.timezone.replace(/_/g, " ")}</span>
                 </Button>
               }
@@ -315,7 +319,7 @@ export default function WorkspaceSettings() {
           <Row label={t("workspace.hcTitle")} htmlFor="hc-title">
             <TextInput
               id="hc-title"
-              className="w-[280px]"
+              className="w-[280px] max-w-full"
               placeholder={`${ws.name} Help`}
               value={draft.settings.help_center_title}
               maxLength={80}
@@ -368,8 +372,31 @@ export default function WorkspaceSettings() {
               options={UNDO_SEND_CHOICES.map((n) => ({ value: String(n), label: n ? t("workspace.undoSeconds", { n }) : t("workspace.undoOff") }))}
             />
           </Row>
+          <Row label={t("workspace.chatWaitingAlerts")} description={t("workspace.chatWaitingAlertsHint")}>
+            <Select
+              aria-label={t("workspace.chatWaitingAlerts")}
+              className="w-[220px]"
+              size="sm"
+              disabled={!canEdit}
+              value={draft.settings.chat_waiting_alerts}
+              onChange={(v) => set("chat_waiting_alerts", v)}
+              options={[
+                { value: "all", label: t("workspace.chatWaitingAll") },
+                { value: "except_handoffs", label: t("workspace.chatWaitingExceptHandoffs") },
+                { value: "off", label: t("workspace.chatWaitingOff") },
+              ]}
+            />
+          </Row>
           <Row label={t("workspace.snoozePresets")} description={t("workspace.snoozePresetsHint")} stack>
             <SnoozePresetsEditor value={draft.settings.snooze_presets} onChange={(v) => set("snooze_presets", v)} disabled={!canEdit} />
+          </Row>
+          <Row label={t("workspace.snoozeHides")} description={draft.settings.snooze_hides ? t("workspace.snoozeHidesOn") : t("workspace.snoozeHidesOff")}>
+            <Switch
+              aria-label={t("workspace.snoozeHides")}
+              checked={draft.settings.snooze_hides}
+              onCheckedChange={(v) => set("snooze_hides", v)}
+              disabled={!canEdit}
+            />
           </Row>
           <Row label={t("workspace.messageDelete")} description={t("workspace.messageDeleteHint")}>
             <Segmented
@@ -405,7 +432,7 @@ export default function WorkspaceSettings() {
             </Row>
           )}
           <Row label={t("workspace.autoAssign")} description={assignModeLabel}>
-            <Button asChild size="sm" variant="ghost" iconRight={<ArrowRight className="size-3.5" />}>
+            <Button asChild size="sm" variant="ghost" iconRight={<ArrowRight className="size-3.5 rtl:-scale-x-100" />}>
               <Link to="/settings/assignment">{t("workspace.autoAssignLink")}</Link>
             </Button>
           </Row>
@@ -487,6 +514,8 @@ export default function WorkspaceSettings() {
 
       <StarterSpaceSection />
 
+      {atLeast(role, "admin") && <SecuritySection ws={ws} owner={role === "owner"} />}
+
       {role === "owner" && <DangerZone ws={ws} />}
 
       <SaveBar
@@ -497,6 +526,55 @@ export default function WorkspaceSettings() {
         onDiscard={() => setDraft(base)}
       />
     </SettingsPage>
+  );
+}
+
+/**
+ * Requiring two-factor authentication: the owner's alone, with the second factor and a recent
+ * sign-in (contracts/api.md "Workspace security"). Admins see whether it is on.
+ */
+function SecuritySection({ ws, owner }: { ws: Workspace; owner: boolean }) {
+  const { t } = useTranslation("settings");
+  const qc = useQueryClient();
+  const on = !!ws.require_two_factor;
+  const change = useMutation({
+    mutationFn: (v: boolean) => api.workspaces.security({ require_two_factor: v }),
+    onSuccess: (w) => {
+      qc.setQueryData(qk.workspace, w);
+      updateWorkspace(w);
+      void qc.invalidateQueries({ queryKey: qk.members });
+      toast.success(w.require_two_factor ? t("workspace.requireTwoFactorOn") : t("workspace.requireTwoFactorOff"));
+    },
+  });
+  const err = change.error;
+  return (
+    <Section title={t("workspace.security")} description={t("workspace.securityHint")}>
+      <Row
+        label={t("workspace.requireTwoFactor")}
+        description={owner ? t("workspace.requireTwoFactorHint") : t("workspace.requireTwoFactorOwnerOnly")}
+      >
+        <Switch
+          checked={change.isPending ? !!change.variables : on}
+          onCheckedChange={(v) => change.mutate(v)}
+          disabled={!owner || change.isPending}
+          aria-label={t("workspace.requireTwoFactor")}
+        />
+      </Row>
+      {!!err && (
+        <div className="pb-3.5">
+          {isApiError(err, "owner_two_factor_required") ? (
+            <div role="alert" className="flex items-center justify-between gap-3 rounded-md border border-line bg-sunken px-3 py-2.5">
+              <p className="text-[12.5px] text-fg-2">{t("workspace.requireTwoFactorOwnerFirst")}</p>
+              <Button asChild size="xs" variant="secondary">
+                <Link to="/settings/security">{t("workspace.requireTwoFactorSetUp")}</Link>
+              </Button>
+            </div>
+          ) : (
+            <ReauthNotice error={err} />
+          )}
+        </div>
+      )}
+    </Section>
   );
 }
 

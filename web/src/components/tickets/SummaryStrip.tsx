@@ -26,9 +26,11 @@ export function loadedCounts(tickets: Ticket[], now = Date.now()): Omit<StripCou
     if (t.priority === "urgent") urgent++;
     const due = t.status === "solved" || t.status === "closed" ? null : t.sla ? (!t.first_responded_at ? t.sla.first_response_due_at : t.sla.resolution_due_at) : null;
     if (due) {
-      const left = Date.parse(due) - now;
+      // A paused clock stands at the moment its pause began, and is never due soon.
+      const paused = t.sla?.paused_at ? Date.parse(t.sla.paused_at) : null;
+      const left = Date.parse(due) - (paused ?? now);
       if (t.sla?.breached || left < 0) overdue++;
-      else if (left < 3_600_000) dueSoon++;
+      else if (paused === null && left < 3_600_000) dueSoon++;
     }
   }
   return { total: tickets.length, awaiting, urgent, overdue, dueSoon };
@@ -98,12 +100,12 @@ export function SummaryStrip({
     <div className="flex h-9 shrink-0 items-center gap-0.5 overflow-x-auto border-b border-line-soft px-2.5" aria-label={t("summary.label")} role="group">
       {partial ? (
         <Tooltip content={t("summary.firstShownHint")}>
-          <span tabIndex={0} className="mr-1 shrink-0 rounded-sm px-1 text-[11.5px] text-fg-4 outline-none focus-visible:shadow-[0_0_0_2px_var(--focus)]">
+          <span tabIndex={0} className="me-1 shrink-0 rounded-sm px-1 text-[11.5px] text-fg-4 outline-none focus-visible:shadow-[0_0_0_2px_var(--focus)]">
             {t("summary.firstShown", { count: total })}
           </span>
         </Tooltip>
       ) : (
-        <span className="mr-1 shrink-0 px-1 text-[11.5px] text-fg-4">{t("summary.total", { count: total })}</span>
+        <span className="me-1 shrink-0 px-1 text-[11.5px] text-fg-4">{t("summary.total", { count: total })}</span>
       )}
       {awaiting > 0 && <Item icon={<span className={cn("size-1.5 rounded-full", tone.blue.solid)} />} n={awaiting} label={t("summary.awaiting")} />}
       {urgent > 0 && (
